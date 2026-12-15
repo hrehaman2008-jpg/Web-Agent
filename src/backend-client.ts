@@ -6,8 +6,9 @@ export type Readiness = {
   browser: 'unknown' | 'available' | 'unavailable'
   planning: 'unknown' | 'configured' | 'unconfigured' | 'scripted'
   message: string
+  demo: { name: string; url: string } | null
 }
-export const initialReadiness: Readiness = { transport: 'unchecked', browser: 'unknown', planning: 'unknown', message: '' }
+export const initialReadiness: Readiness = { transport: 'unchecked', browser: 'unknown', planning: 'unknown', message: '', demo: null }
 
 export function backendAddress(base: string, path: string, socket = false) {
   const origin = new URL(base)
@@ -57,17 +58,25 @@ export async function backendApi(path: string, init: RequestInit = {}, timeout =
 
 export function readHealth(payload: unknown): Readiness {
   const data = record(payload)
-  // The in-progress planner defines these capability fields. The health route
-  // may expose them under planner or omit them. Omission means unknown.
-  const planner = record(data?.planner)
+  const planner = record(data?.ai) ?? record(data?.planner)
   const browser = record(data?.browser)
-  const planning = planner?.mode === 'scripted' ? 'scripted' : planner?.configured === false
+  const demo = record(data?.demo)
+  let controlledDemo: Readiness['demo'] = null
+  try {
+    const url = new URL(string(demo?.url))
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+      controlledDemo = { name: string(demo?.name) || 'Controlled demo', url: url.href }
+    }
+  } catch { /* No demo was advertised. */ }
+  const scripted = planner?.testPlannerActive === true || planner?.provider === 'test' || planner?.mode === 'scripted'
+  const planning = scripted ? 'scripted' : planner?.configured === false
     ? 'unconfigured' : planner?.configured === true && planner?.autonomousPlanning === true ? 'configured' : 'unknown'
   return {
     transport: 'reachable',
     browser: browser?.available === false ? 'unavailable' : browser?.available === true ? 'available' : 'unknown',
     planning,
-    message: string(planner?.reason) || string(browser?.reason),
+    message: string(planner?.reason) || string(browser?.error) || string(browser?.reason),
+    demo: controlledDemo,
   }
 }
 

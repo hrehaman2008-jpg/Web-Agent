@@ -19,9 +19,12 @@ test('backend paths preserve a proxy base path and use WSS for HTTPS', () => {
   assert.throws(() => api.backendAddress('ftp://example.com', '/api/tasks'))
 })
 test('readiness leaves unreported capability values unknown', () => {
-  assert.deepEqual(api.readHealth({ status: 'ok' }), { transport: 'reachable', browser: 'unknown', planning: 'unknown', message: '' })
+  assert.deepEqual(api.readHealth({ status: 'ok' }), { transport: 'reachable', browser: 'unknown', planning: 'unknown', message: '', demo: null })
   assert.equal(api.readHealth({ planner: { configured: false } }).planning, 'unconfigured')
   assert.equal(api.readHealth({ planner: { mode: 'scripted', configured: true } }).planning, 'scripted')
+  const actual = api.readHealth({ ai: { provider: 'test', testPlannerActive: true, configured: true }, browser: { available: true }, demo: { name: 'Fixture portal', url: 'http://127.0.0.1:8000/demo' } })
+  assert.equal(actual.planning, 'scripted')
+  assert.equal(actual.demo.url, 'http://127.0.0.1:8000/demo')
   assert.equal(api.readHealth({ planner: { configured: true, autonomousPlanning: true } }).planning, 'configured')
   assert.match(api.readinessBlocker(api.readHealth({ browser: { available: false } })), /browser engine/)
 })

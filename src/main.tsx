@@ -341,6 +341,7 @@ function App() {
                 <p>Browser {live.readiness.browser} · {({ unknown: 'AI planning unknown', configured: 'AI planning configured', unconfigured: 'AI provider unconfigured', scripted: 'Scripted browser test mode' })[live.readiness.planning]}</p>
                 {live.readiness.message && <p>{live.readiness.message}</p>}
               </div>
+              {live.readiness.demo && <button className="text-button" type="button" onClick={() => { setTarget(live.readiness.demo!.url); setFormError(''); document.getElementById('target')?.focus() }}>Use {live.readiness.demo.name}</button>}
               <button className="text-button" type="button" disabled={live.starting || live.readiness.transport === 'checking'} onClick={() => { void live.refreshHealth() }}>Check backend again</button>
             </section>}
             {executionMode === 'live' && live.starting && <p className="feedback" role="status">Connecting to the live backend…</p>}
