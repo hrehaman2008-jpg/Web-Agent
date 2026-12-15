@@ -9,6 +9,7 @@ import asyncio
 import base64
 import json
 import re
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -34,6 +35,8 @@ MESSAGE_TYPES = {
     "action.completed",
     "action.failed",
     "browser.frame",
+    "browser.pointer",
+    "browser.view",
     "safety.alert",
     "approval.required",
     "approval.resolved",
@@ -92,6 +95,35 @@ def validate_envelope(message: dict[str, Any], task_id: str) -> None:
     elif message["type"] == "browser.frame":
         for key in ("image", "mimeType", "width", "height", "url", "title", "target"):
             assert key in payload
+        for key in ("viewportId", "tabId", "activeTabId", "tabs", "loading", "capturedAt", "transport"):
+            assert key in payload, f"Missing frame telemetry field {key}"
+        assert payload["viewportId"] and payload["tabId"] and payload["activeTabId"]
+        assert payload["transport"] in {"screenshots", "screencast"}
+        assert isinstance(payload["loading"], bool)
+        assert isinstance(payload["tabs"], list) and payload["tabs"]
+        for tab in payload["tabs"]:
+            assert set(tab) == {"id", "title", "url"} and tab["id"]
+        parsed_at = datetime.fromisoformat(str(payload["capturedAt"]).replace("Z", "+00:00"))
+        assert parsed_at.tzinfo is not None
+    elif message["type"] == "browser.pointer":
+        for key in ("viewportId", "tabId", "x", "y", "visible", "phase", "timestamp"):
+            assert key in payload, f"Missing browser.pointer field {key}"
+        assert payload["viewportId"] and payload["tabId"]
+        assert isinstance(payload["visible"], bool)
+        assert payload["phase"] in {"move", "down", "up", "click"}
+        assert isinstance(payload["x"], (int, float)) and isinstance(payload["y"], (int, float))
+        if payload["visible"]:
+            assert payload["x"] >= 0 and payload["y"] >= 0
+        parsed_pointer = datetime.fromisoformat(str(payload["timestamp"]).replace("Z", "+00:00"))
+        assert parsed_pointer.tzinfo is not None
+    elif message["type"] == "browser.view":
+        for key in ("viewportId", "tabId", "activeTabId", "title", "url", "tabs", "loading"):
+            assert key in payload, f"Missing browser.view field {key}"
+        assert payload["viewportId"] and payload["tabId"] and payload["activeTabId"]
+        assert isinstance(payload["loading"], bool)
+        assert isinstance(payload["tabs"], list) and payload["tabs"]
+        for tab in payload["tabs"]:
+            assert set(tab) == {"id", "title", "url"} and tab["id"]
     elif message["type"] == "task.error":
         assert payload.get("message") or payload.get("description")
     elif message["type"] == "task.result":
@@ -105,6 +137,7 @@ class Live:
         self.task_id = task_id
         self.last_sequence: int | None = None
         self.messages: list[dict[str, Any]] = []
+        self.frame_times: list[float] = []
 
     @classmethod
     @asynccontextmanager
@@ -126,6 +159,8 @@ class Live:
             assert message["sequence"] > self.last_sequence, "WebSocket sequences must be strictly increasing"
         self.last_sequence = message["sequence"]
         self.messages.append(message)
+        if message["type"] == "browser.frame":
+            self.frame_times.append(time.monotonic())
         return message
 
     async def until(self, predicate: Callable[[dict[str, Any]], bool], timeout: float = 90.0) -> dict[str, Any]:
@@ -317,12 +352,21 @@ async def test_scenario_a_information_retrieval_with_real_browser_and_frames(ser
     frames = [m for m in messages if m["type"] == "browser.frame"]
     assert len(frames) >= 5, f"Expected live frames, got {len(frames)}"
     target_frames = 0
+    real_frames = []
+    titled_frames = 0
     for frame in frames:
         payload = frame["payload"]
         assert payload["mimeType"] == "image/jpeg"
         assert payload["width"] == 1280 and payload["height"] == 720
         assert payload["url"].startswith(base + "/demo")
-        assert payload["title"]
+        assert payload["transport"] == "screenshots"
+        assert payload["loading"] is False or payload["loading"] is True
+        if payload.get("unavailable"):
+            assert payload["image"] is None and payload.get("reason")
+            continue
+        real_frames.append(frame)
+        if payload["title"]:
+            titled_frames += 1
         assert isinstance(payload["image"], str) and 1000 < len(payload["image"]) < 11_500_000
         raw = base64.b64decode(payload["image"], validate=True)
         assert raw[:3] == b"\xff\xd8\xff", "Frame is not a real JPEG"
@@ -331,10 +375,66 @@ async def test_scenario_a_information_retrieval_with_real_browser_and_frames(ser
             for key in ("x", "y", "width", "height"):
                 assert isinstance(payload["target"][key], (int, float))
             assert payload["target"]["width"] > 0 and payload["target"]["height"] > 0
+    assert len(real_frames) >= 5, "Expected live JPEG frames"
+    assert titled_frames >= 3, "Expected frames with the real page title"
     assert target_frames >= 1, "At least one frame must carry a real target bounding box"
 
     # Bounded stream: a short task must not produce hundreds of frames.
     assert len(frames) < 400
+
+    # Active streaming should run near the configured 10-15 FPS target.
+    gaps = [later - earlier for earlier, later in zip(live.frame_times, live.frame_times[1:])]
+    assert len(gaps) >= 20, "Expected continuous frames during the active task"
+    fps = (len(live.frame_times) - 1) / (live.frame_times[-1] - live.frame_times[0])
+    median_gap = statistics.median(gaps)
+    print(f"SCENARIO_A_STREAM_FPS={fps:.2f} FRAMES={len(frames)} MEDIAN_GAP_MS={median_gap * 1000:.1f}")
+    assert 8.0 <= fps <= 16.0, f"Unexpected active stream rate: {fps:.2f} FPS"
+    assert median_gap <= 0.16, f"Frame gaps are too unstable: {median_gap * 1000:.1f} ms"
+
+    # Real pointer telemetry from Playwright mouse movement.
+    pointers = [m for m in messages if m["type"] == "browser.pointer"]
+    assert len(pointers) >= 10, "Expected observable pointer movement telemetry"
+    phases = {m["payload"]["phase"] for m in pointers}
+    assert {"move", "down", "up", "click"}.issubset(phases), phases
+    assert all(m["payload"]["visible"] is True for m in pointers)
+    assert all(0 <= m["payload"]["x"] < 1280 and 0 <= m["payload"]["y"] < 720 for m in pointers)
+    move_points = {(m["payload"]["x"], m["payload"]["y"]) for m in pointers if m["payload"]["phase"] == "move"}
+    assert len(move_points) >= 6, "Pointer movement should have multiple intermediate positions"
+    surfaces = {(f["payload"]["viewportId"], f["payload"]["tabId"]) for f in frames}
+    assert all((m["payload"]["viewportId"], m["payload"]["tabId"]) in surfaces for m in pointers)
+
+    # Real browser.view events with active tab, URL, title and loading state.
+    views = [m for m in messages if m["type"] == "browser.view"]
+    assert len(views) >= 2
+    assert all(isinstance(m["payload"]["loading"], bool) for m in views)
+    assert all(m["payload"]["tabs"][0]["id"] == m["payload"]["activeTabId"] for m in views)
+    final_view = views[-1]["payload"]
+    assert final_view["url"] == base + "/demo/appointments/APT-CS-101"
+    assert final_view["title"].startswith("Computer Science Advising: Course planning")
+    assert final_view["loading"] is False
+    assert final_view["tabs"][0]["url"] == final_view["url"]
+
+    # Progressive typing: at least one fill takes multiple steps and frames are captured during it.
+    fill_starts: dict[str, dict[str, Any]] = {}
+    fill_ends: dict[str, dict[str, Any]] = {}
+    for m in messages:
+        if m["type"] == "action.started" and m["payload"]["operation"] == "fill":
+            fill_starts[m["payload"]["actionId"]] = m
+        if m["type"] == "action.completed" and m["payload"]["operation"] == "fill":
+            fill_ends[m["payload"]["actionId"]] = m
+    progressive = False
+    for action_id, started in fill_starts.items():
+        ended = fill_ends.get(action_id)
+        if ended is None:
+            continue
+        elapsed = (
+            datetime.fromisoformat(ended["timestamp"].replace("Z", "+00:00"))
+            - datetime.fromisoformat(started["timestamp"].replace("Z", "+00:00"))
+        ).total_seconds()
+        has_frame = any(started["sequence"] < f["sequence"] < ended["sequence"] for f in frames)
+        if elapsed >= 0.12 and has_frame:
+            progressive = True
+    assert progressive, "Expected a progressive typing action with frames captured during typing"
 
     result = result_event["payload"]
     assert result["status"] == "completed"
@@ -356,12 +456,17 @@ async def test_scenario_a_information_retrieval_with_real_browser_and_frames(ser
     # Run the actual frontend TypeScript protocol parser/reducer against the captured stream.
     frontend = run_frontend_reducer(task_id, messages)
     assert frontend is not None, "Node.js and the frontend branch must be available for protocol validation"
-    assert frontend["frames"] >= 5 and frontend["frames"] == len(frames)
+    assert frontend["frames"] >= 5 and frontend["frames"] == len(real_frames)
     assert frontend["actions"] >= 6
     assert frontend["taskStatus"] == frontend["finalStatus"] == "completed"
     assert frontend["cursor"] == messages[-1]["sequence"]
     assert "Computer Science Advising: Course planning" in frontend["result"]
     assert frontend["approvalsRequired"] == 0
+    assert frontend["pointerEvents"] == len(pointers)
+    assert {"move", "down", "up", "click"}.issubset(set(frontend["pointerPhases"]))
+    assert frontend["viewEvents"] >= 2 and frontend["loadingSeen"] is True
+    assert frontend["lastView"]["url"] == final_view["url"]
+    assert frontend["lastView"]["tabs"][0]["id"] == frontend["lastView"]["activeTabId"]
 
 
 @pytest.mark.asyncio
@@ -450,6 +555,7 @@ async def test_scenario_b_multistep_booking_requires_approval_and_verifies(serve
     assert frontend["taskStatus"] == frontend["finalStatus"] == "completed"
     assert reference in frontend["result"]
     assert frontend["frames"] >= 5
+    assert frontend["pointerEvents"] > 0 and frontend["viewEvents"] >= 2
 
 
 @pytest.mark.asyncio
@@ -522,6 +628,48 @@ async def test_approval_invalid_duplicate_and_pause_resume(server: dict[str, Any
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("clean_demo")
+async def test_pause_during_progressive_typing_blocks_until_resume(server: dict[str, Any]) -> None:
+    base = server["base"]
+    task_id = await create_task(base, SCENARIO_A)
+    async with Live.open(server["ws"], task_id) as live:
+        started = await live.until(
+            lambda m: m["type"] == "action.started" and m["payload"]["operation"] == "fill",
+            timeout=40,
+        )
+        action_id = started["payload"]["actionId"]
+        await live.send({"type": "command.pause"})
+        paused = await live.until(
+            lambda m: m["type"] == "task.status" and m["payload"]["status"] == "paused",
+            timeout=10,
+        )
+        assert paused["payload"].get("reason") == "user_requested"
+        quiet = await live.quiet(0.7)
+        assert not any(
+            m["type"] in {"action.proposed", "action.started", "action.completed"}
+            and m["payload"].get("actionId") == action_id
+            for m in quiet
+        ), "Progressive typing must not continue while paused"
+        assert not any(m["type"] == "action.proposed" for m in quiet)
+        snapshot = await get_snapshot(base, task_id)
+        assert snapshot["status"] == "paused"
+        assert (await demo_state(base))["bookings"] == []
+
+        await live.send({"type": "command.resume"})
+        await live.until(
+            lambda m: m["type"] == "task.status" and m["payload"]["status"] == "running",
+            timeout=10,
+        )
+        final_event = await live.until(lambda m: m["type"] == "task.result", timeout=60)
+
+    assert final_event["payload"]["status"] == "completed"
+    assert any(
+        m["type"] == "action.completed" and m["payload"]["actionId"] == action_id
+        for m in live.messages
+    ), "The paused fill action must finish after resume"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("clean_demo")
 async def test_scenario_c_rejected_booking_is_not_submitted(server: dict[str, Any]) -> None:
     base = server["base"]
     task_id = await create_task(base, SCENARIO_B)
@@ -559,8 +707,11 @@ async def test_scenario_d_emergency_stop_halts_execution(server: dict[str, Any])
     base = server["base"]
     task_id = await create_task(base, SCENARIO_B)
     async with Live.open(server["ws"], task_id) as live:
-        started = await live.until(lambda m: m["type"] == "action.started", timeout=30)
-        assert started["payload"]["operation"] == "click"
+        started = await live.until(
+            lambda m: m["type"] == "action.started" and m["payload"]["operation"] == "fill",
+            timeout=40,
+        )
+        assert started["payload"]["operation"] == "fill"
         await live.send({"type": "command.stop"})
         stopped = await live.until(
             lambda m: m["type"] == "task.status" and m["payload"]["status"] == "stopped", timeout=30

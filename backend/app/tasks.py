@@ -116,6 +116,9 @@ class TaskSession:
         self.planner = planner
         self.redactor = redactor or Redactor()
         self.browser = BrowserSession(settings, policy, self.redactor)
+        self.browser.set_telemetry_callback(self._on_browser_telemetry)
+        self.browser.set_progress_gate(self._progress_gate)
+        self._last_view_signature: tuple[Any, ...] | None = None
 
         self.status = TaskStatus.queued
         self.sequence = 0
@@ -197,6 +200,39 @@ class TaskSession:
 
     def history_snapshot(self) -> list[dict[str, Any]]:
         return list(self.history)
+
+    # ------------------------------------------------------------------ browser telemetry
+    async def _progress_gate(self) -> None:
+        if self._stopping or self._events_closed or self._terminal:
+            raise asyncio.CancelledError()
+        try:
+            await self._wait_until_runnable()
+        except ExecutionStopped as exc:
+            raise asyncio.CancelledError() from exc
+
+    def _on_browser_telemetry(self, kind: str, payload: dict[str, Any]) -> None:
+        if self._events_closed or self._stopping or self._terminal:
+            return
+        if kind == "pointer":
+            self.emit(MessageType.browser_pointer, payload)
+        elif kind == "view":
+            self.emit(MessageType.browser_view, payload)
+
+    def _frame_view_payload(self, frame: dict[str, Any]) -> dict[str, Any]:
+        view = self.browser.build_view_payload(frame)
+        signature = (
+            view.get("viewportId"),
+            view.get("tabId"),
+            view.get("activeTabId"),
+            view.get("url"),
+            view.get("title"),
+            view.get("loading"),
+            tuple((tab.get("id"), tab.get("title"), tab.get("url")) for tab in view.get("tabs", [])),
+        )
+        if signature != self._last_view_signature:
+            self._last_view_signature = signature
+            self._on_browser_telemetry("view", view)
+        return view
 
     def add_subscriber(self) -> Subscriber:
         subscriber = Subscriber(self.settings.subscriber_queue_size)
@@ -609,6 +645,16 @@ class TaskSession:
             raise
 
     async def _emit_frame(self, frame: dict[str, Any]) -> None:
+        view = self._frame_view_payload(frame)
+        meta = {
+            "viewportId": view["viewportId"],
+            "tabId": view["tabId"],
+            "activeTabId": view["activeTabId"],
+            "tabs": view["tabs"],
+            "loading": view["loading"],
+            "capturedAt": iso_now(),
+            "transport": "screenshots",
+        }
         if frame.get("unavailable") or not frame.get("image"):
             payload = {
                 "image": None,
@@ -620,6 +666,7 @@ class TaskSession:
                 "target": frame.get("target"),
                 "unavailable": True,
                 "reason": frame.get("reason") or "The preview is temporarily unavailable.",
+                **meta,
             }
             self.emit(MessageType.browser_frame, payload)
             now = time.monotonic()
@@ -644,6 +691,7 @@ class TaskSession:
                 "url": frame.get("url") or "",
                 "title": frame.get("title") or "",
                 "target": frame.get("target"),
+                **meta,
             },
         )
 

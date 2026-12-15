@@ -74,6 +74,15 @@ AI_API_KEY=your-key-here
 AI_MODEL=gpt-4o-mini
 ```
 
+For Gemini through the same OpenAI-compatible adapter, create an API key in Google AI Studio and set:
+
+```env
+AI_PROVIDER=openai_compatible
+AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+AI_API_KEY=your-google-ai-studio-key
+AI_MODEL=gemini-3.8-flash
+```
+
 Supported providers:
 
 | `AI_PROVIDER` | Meaning |
@@ -167,7 +176,8 @@ Bounded retries, repeated-action detection, action timeouts, maximum actions (`M
 
 - Real Chromium through Playwright, fresh isolated browser/context per task, no personal profile, no downloads, service workers blocked.
 - Observation collects URL, title, visible text, headings, links, buttons, form fields, roles, accessible names, options, element IDs, bounding boxes, page dialogs and injection notices.
-- `browser.frame` events contain real JPEG screenshots (base64), MIME type, viewport dimensions, current URL/title and optional target rectangle. Active target rate is `FRAME_FPS_ACTIVE` (default 4 fps), idle rate `FRAME_FPS_IDLE` (default 1 fps). Subscriber queues are bounded; sensitive fields are masked before capture.
+- `browser.frame` events contain real JPEG screenshots (base64), MIME type, viewport dimensions, current URL/title, optional target rectangle, viewport/tab surface, tab list, loading state, capture timestamp and screenshot transport. Active target rate is `FRAME_FPS_ACTIVE` (default 12 fps, allowed 1-15), idle rate `FRAME_FPS_IDLE` (default 2 fps). Subscriber queues are bounded; sensitive fields are masked before capture.
+- `browser.pointer` events report actual Playwright pointer movement and click phases (`move`, `down`, `up`, `click`) with viewport coordinates. `browser.view` events report tab/viewport identity, URL, title, tabs and loading state. Click/fill actions use observable pointer movement, and fill types progressively; pause, approval, rejection and emergency stop remain enforced between progressive steps.
 - No fake frames are generated.
 
 ### Safety and approvals

@@ -42,6 +42,8 @@ def server() -> Iterator[dict[str, Any]]:
             "APP_PORT": str(port),
             "CONTROLLED_ORIGINS": f"http://127.0.0.1:{port}/demo,http://localhost:{port}/demo",
             "FRONTEND_ORIGINS": "http://127.0.0.1:5173,http://localhost:5173",
+            "FRAME_FPS_ACTIVE": "12",
+            "FRAME_FPS_IDLE": "2",
             "PYTHONPATH": str(BACKEND_ROOT),
             "PYTHONUNBUFFERED": "1",
         }

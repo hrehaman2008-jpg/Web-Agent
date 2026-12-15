@@ -173,6 +173,8 @@ action.started
 action.completed
 action.failed
 browser.frame
+browser.pointer
+browser.view
 safety.alert
 approval.required
 approval.resolved
@@ -185,7 +187,7 @@ task.error
 `status` is one of the exact frontend statuses:
 
 ```text
-queued, running, paused, awaiting_approval, stopping, stopped, completed, failed
+queued, planning, running, paused, awaiting_approval, stopping, stopped, completed, failed
 ```
 
 Payload includes `status`, `label`, `description`; paused statuses add `reason` (`user_requested` or `controller_disconnected`).
@@ -224,11 +226,24 @@ Payload fields:
   "height": 720,
   "url": "http://127.0.0.1:8000/demo/...",
   "title": "Current page title",
-  "target": {"x": 100, "y": 200, "width": 120, "height": 40}
+  "target": {"x": 100, "y": 200, "width": 120, "height": 40},
+  "viewportId": "main",
+  "tabId": "tab-1",
+  "activeTabId": "tab-1",
+  "tabs": [{"id": "tab-1", "title": "Current page title", "url": "http://127.0.0.1:8000/demo/..."}],
+  "loading": false,
+  "capturedAt": "2026-12-15T12:00:00.000Z",
+  "transport": "screenshots"
 }
 ```
 
-`image` is a real Playwright JPEG screenshot, base64 encoded. `target` may be `null`. Sensitive fields are masked before capture. Frames are not stored in replay history. The frame rate is about 4 fps while active and 1 fps while idle (configurable).
+`image` is a real Playwright JPEG screenshot, base64 encoded. `target` may be `null`. Sensitive fields are masked before capture; if masking cannot be confirmed, the frame carries `image: null`, `unavailable: true` and a `reason`. Frames are not stored in replay history. The active target rate is 12 fps (allowed 1-15), idle 2 fps.
+
+### `browser.pointer` and `browser.view` payloads
+
+`browser.pointer` matches the frontend `readPointer` contract: `viewportId`, `tabId`, numeric `x`/`y`, boolean `visible`, `phase` (`move`, `down`, `up`, `click`) and ISO `timestamp`. Coordinates come from actual Playwright mouse movement/click events.
+
+`browser.view` matches `readBrowserView`: `viewportId`, `tabId`, `activeTabId`, `title`, `url`, `tabs` (each `{id, title, url}`) and boolean `loading`. View events are emitted when the surface state changes (URL, title, tabs, loading). Popup adoption increments `tabId`.
 
 ### `safety.alert` payload
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urljoin
 
@@ -62,6 +63,122 @@ class BrowserSession:
         self._popup_tasks: set[asyncio.Task[Any]] = set()
         self._popup_adoptions = 0
         self._helper_tasks: set[asyncio.Task[Any]] = set()
+        self._telemetry_callback: Any = None
+        self._progress_gate: Any = None
+        self._viewport_id = "main"
+        self._tab_id = "tab-1"
+        self._pointer_x = float(settings.viewport_width) / 2.0
+        self._pointer_y = float(settings.viewport_height) / 2.0
+        self._pointer_timestamp = ""
+        self._pointer_phase = "move"
+        self._pointer_visible = False
+
+    # ------------------------------------------------------------------ telemetry
+    def set_telemetry_callback(self, callback: Any) -> None:
+        self._telemetry_callback = callback
+
+    def set_progress_gate(self, gate: Any) -> None:
+        self._progress_gate = gate
+
+    async def _progress(self) -> None:
+        if self._progress_gate is not None:
+            await self._progress_gate()
+
+    @staticmethod
+    def _telemetry_timestamp() -> str:
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def _emit_telemetry(self, kind: str, payload: dict[str, Any]) -> None:
+        if self._telemetry_callback is None:
+            return
+        with contextlib.suppress(Exception):
+            self._telemetry_callback(kind, payload)
+
+    def _emit_pointer(self, phase: str, x: float, y: float, visible: bool = True) -> None:
+        now = self._telemetry_timestamp()
+        self._pointer_phase = phase
+        self._pointer_x = float(x)
+        self._pointer_y = float(y)
+        self._pointer_timestamp = now
+        self._pointer_visible = bool(visible)
+        self._emit_telemetry("pointer", {
+            "viewportId": self._viewport_id, "tabId": self._tab_id,
+            "x": round(float(x), 1), "y": round(float(y), 1),
+            "visible": bool(visible), "phase": phase, "timestamp": now,
+        })
+
+    def current_pointer(self) -> dict[str, Any]:
+        return {
+            "viewportId": self._viewport_id, "tabId": self._tab_id,
+            "x": round(self._pointer_x, 1), "y": round(self._pointer_y, 1),
+            "visible": self._pointer_visible, "phase": self._pointer_phase,
+            "timestamp": self._pointer_timestamp,
+        }
+
+    def build_view_payload(self, frame: dict[str, Any] | None = None) -> dict[str, Any]:
+        if frame is not None:
+            url = str(frame.get("url") or self.current_url)
+            title = str(frame.get("title") or "")
+            loading = bool(frame.get("loading", False))
+        else:
+            url = self.redactor.redact_text(self.current_url)
+            title = ""
+            loading = False
+        tab = {"id": self._tab_id, "title": title, "url": url}
+        return {
+            "viewportId": self._viewport_id, "tabId": self._tab_id,
+            "activeTabId": self._tab_id, "title": title, "url": url,
+            "tabs": [tab], "loading": loading,
+        }
+
+    async def _move_pointer(self, x: float, y: float, steps: int = 8) -> None:
+        page = self._page
+        if page is None or page.is_closed():
+            raise ActionExecutionError("The browser page is not available.", "browser_unavailable")
+        x = max(0.0, min(float(x), float(self.settings.viewport_width - 1)))
+        y = max(0.0, min(float(y), float(self.settings.viewport_height - 1)))
+        start_x, start_y = self._pointer_x, self._pointer_y
+        steps = max(4, min(10, int(steps)))
+        for index in range(1, steps + 1):
+            await self._progress()
+            t = index / steps
+            eased = 1.0 - (1.0 - t) ** 2
+            nx = start_x + (x - start_x) * eased
+            ny = start_y + (y - start_y) * eased
+            try:
+                await page.mouse.move(nx, ny)
+            except PlaywrightError as exc:
+                raise ActionExecutionError(f"The pointer could not move: {self._short_error(exc)}", "pointer_failed") from exc
+            self._emit_pointer("move", nx, ny, True)
+            await asyncio.sleep(0.018)
+        self._pointer_x, self._pointer_y = x, y
+
+    async def _pointer_click_at(self, x: float, y: float) -> None:
+        page = self._page
+        if page is None or page.is_closed():
+            raise ActionExecutionError("The browser page is not available.", "browser_unavailable")
+        await self._move_pointer(x, y)
+        await self._progress()
+        try:
+            await page.mouse.down()
+            self._emit_pointer("down", x, y, True)
+            await asyncio.sleep(0.02)
+            await page.mouse.up()
+            self._emit_pointer("up", x, y, True)
+            await asyncio.sleep(0.025)
+            self._emit_pointer("click", x, y, True)
+        except PlaywrightError as exc:
+            raise ActionExecutionError(f"The pointer click failed: {self._short_error(exc)}", "click_failed") from exc
+
+    async def _element_center(self, locator: Any) -> tuple[float, float] | None:
+        try:
+            await locator.scroll_into_view_if_needed(timeout=self.settings.action_timeout_ms)
+            box = await locator.bounding_box(timeout=self.settings.action_timeout_ms)
+        except PlaywrightError:
+            return None
+        if not box or float(box.get("width", 0)) <= 0 or float(box.get("height", 0)) <= 0:
+            return None
+        return float(box["x"]) + float(box["width"]) / 2.0, float(box["y"]) + float(box["height"]) / 2.0
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -204,6 +321,7 @@ class BrowserSession:
             self._attach_page(page)
             self._page = page
             self._popup_adoptions += 1
+            self._tab_id = f"tab-{self._popup_adoptions + 1}"
             if old is not None:
                 await self._close_page_quietly(old)
         except asyncio.CancelledError:
@@ -444,7 +562,8 @@ class BrowserSession:
                     try:
                         meta = await page.evaluate(
                             "() => ({ url: String(location.href), title: String(document.title || ''),"
-                            " width: window.innerWidth, height: window.innerHeight })"
+                            " width: window.innerWidth, height: window.innerHeight,"
+                            " loading: document.readyState !== 'complete' })"
                         )
                         image_bytes = await page.screenshot(
                             type="jpeg",
@@ -467,28 +586,19 @@ class BrowserSession:
             width = int(meta.get("width") or self.settings.viewport_width)
             height = int(meta.get("height") or self.settings.viewport_height)
             target = self._clamped_target(width, height)
+            loading = bool(meta.get("loading", False))
             if unavailable_reason is not None:
                 return {
-                    "image": None,
-                    "mimeType": "image/jpeg",
-                    "width": width,
-                    "height": height,
-                    "url": url,
-                    "title": title,
-                    "target": target,
-                    "unavailable": True,
-                    "reason": unavailable_reason,
+                    "image": None, "mimeType": "image/jpeg", "width": width, "height": height,
+                    "url": url, "title": title, "target": target, "loading": loading,
+                    "unavailable": True, "reason": unavailable_reason,
                 }
             if image_bytes is None:
                 return None
             return {
                 "image": base64.b64encode(image_bytes).decode("ascii"),
-                "mimeType": "image/jpeg",
-                "width": width,
-                "height": height,
-                "url": url,
-                "title": title,
-                "target": target,
+                "mimeType": "image/jpeg", "width": width, "height": height,
+                "url": url, "title": title, "target": target, "loading": loading,
                 "maskedFields": masked_fields,
             }
 
@@ -504,30 +614,29 @@ class BrowserSession:
 
     # ------------------------------------------------------------------ actions
     async def execute(self, action: PlannerAction, observation: dict[str, Any]) -> dict[str, Any]:
-        async with self._lock:
-            if self._page is None or self._closed:
-                raise ActionExecutionError("The browser page is not available.", "browser_unavailable")
-            op = action.operation
-            if op == Operation.click:
-                return await self._click(action, observation)
-            if op == Operation.fill:
-                return await self._fill(action, observation)
-            if op == Operation.select:
-                return await self._select(action)
-            if op == Operation.scroll:
-                return await self._scroll(action)
-            if op == Operation.wait:
-                await asyncio.sleep((action.amount or 500) / 1000.0)
-                return {"waitedMs": action.amount}
-            if op == Operation.go_back:
-                return await self.go_back()
-            if op == Operation.read:
-                return await self._read(action, observation, limit=2000, kind="read")
-            if op == Operation.extract:
-                return await self._read(action, observation, limit=1500, kind="extract")
-            if op in {Operation.request_information, Operation.request_approval, Operation.finish}:
-                return {}
-            raise ActionExecutionError(f"Operation '{op.value}' cannot be executed in the browser.", "unsupported_operation")
+        if self._page is None or self._closed:
+            raise ActionExecutionError("The browser page is not available.", "browser_unavailable")
+        op = action.operation
+        if op == Operation.click:
+            return await self._click(action, observation)
+        if op == Operation.fill:
+            return await self._fill(action, observation)
+        if op == Operation.select:
+            return await self._select(action)
+        if op == Operation.scroll:
+            return await self._scroll(action)
+        if op == Operation.wait:
+            await asyncio.sleep((action.amount or 500) / 1000.0)
+            return {"waitedMs": action.amount}
+        if op == Operation.go_back:
+            return await self.go_back()
+        if op == Operation.read:
+            return await self._read(action, observation, limit=2000, kind="read")
+        if op == Operation.extract:
+            return await self._read(action, observation, limit=1500, kind="extract")
+        if op in {Operation.request_information, Operation.request_approval, Operation.finish}:
+            return {}
+        raise ActionExecutionError(f"Operation '{op.value}' cannot be executed in the browser.", "unsupported_operation")
 
     def _locator(self, element_id: str) -> Any:
         if self._page is None:
@@ -556,7 +665,15 @@ class BrowserSession:
             await self._screen_redirects(href)
         adoptions_before = self._popup_adoptions
         try:
-            await locator.click(timeout=self.settings.action_timeout_ms)
+            await locator.scroll_into_view_if_needed(timeout=self.settings.action_timeout_ms)
+            box = await locator.bounding_box(timeout=self.settings.action_timeout_ms)
+            if box is not None and float(box.get("width", 0)) > 0 and float(box.get("height", 0)) > 0:
+                await self._pointer_click_at(
+                    float(box["x"]) + float(box["width"]) / 2.0,
+                    float(box["y"]) + float(box["height"]) / 2.0,
+                )
+            else:
+                await locator.click(timeout=self.settings.action_timeout_ms)
         except PlaywrightTimeoutError as exc:
             self._raise_for_audit()
             raise ActionExecutionError(
@@ -594,17 +711,31 @@ class BrowserSession:
         if target.get("submitsForm"):
             raise ActionExecutionError("That element is a button, not a fillable field.", "not_fillable")
         locator = self._locator(str(action.target_id))
+        page = self._page
+        assert page is not None
         value = action.value or ""
+        sensitive = bool(target.get("sensitive"))
+        if sensitive and value:
+            self.redactor.add_secret(value)
         try:
-            await locator.fill(value, timeout=self.settings.action_timeout_ms)
+            center = await self._element_center(locator)
+            if center is not None:
+                await self._pointer_click_at(center[0], center[1])
+            else:
+                await locator.click(timeout=self.settings.action_timeout_ms)
+            await locator.fill("", timeout=self.settings.action_timeout_ms)
+            for index, char in enumerate(value):
+                await self._progress()
+                await page.keyboard.type(char)
+                if index < len(value) - 1:
+                    await asyncio.sleep(0.018)
+        except ActionExecutionError:
+            raise
         except PlaywrightError as exc:
             raise ActionExecutionError(
                 f"The field '{target.get('name', 'element')}' could not be filled: {self._short_error(exc)}",
                 "fill_failed",
             ) from exc
-        sensitive = bool(target.get("sensitive"))
-        if sensitive:
-            self.redactor.add_secret(value)
         return {
             "elementId": target.get("id"),
             "field": target.get("name"),
@@ -615,6 +746,12 @@ class BrowserSession:
     async def _select(self, action: PlannerAction) -> dict[str, Any]:
         locator = self._locator(str(action.target_id))
         option = action.option if action.option is not None else ""
+        try:
+            center = await self._element_center(locator)
+            if center is not None:
+                await self._move_pointer(center[0], center[1])
+        except ActionExecutionError:
+            pass
         try:
             await locator.select_option(label=option, timeout=self.settings.action_timeout_ms)
         except PlaywrightError:

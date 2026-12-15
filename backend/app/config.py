@@ -104,8 +104,8 @@ class Settings:
     browser_headless: bool = True
     viewport_width: int = 1280
     viewport_height: int = 720
-    frame_fps_active: float = 4.0
-    frame_fps_idle: float = 1.0
+    frame_fps_active: float = 12.0
+    frame_fps_idle: float = 2.0
     jpeg_quality: int = 70
     subscriber_queue_size: int = 120
 
@@ -186,8 +186,8 @@ class Settings:
             browser_headless=_bool(env.get("BROWSER_HEADLESS"), True),
             viewport_width=_int(env, "VIEWPORT_WIDTH", 1280, 320, 3840),
             viewport_height=_int(env, "VIEWPORT_HEIGHT", 720, 240, 2160),
-            frame_fps_active=_float(env, "FRAME_FPS_ACTIVE", 4.0, 1.0, 8.0),
-            frame_fps_idle=_float(env, "FRAME_FPS_IDLE", 1.0, 0.2, 4.0),
+            frame_fps_active=_float(env, "FRAME_FPS_ACTIVE", 12.0, 1.0, 15.0),
+            frame_fps_idle=_float(env, "FRAME_FPS_IDLE", 2.0, 0.2, 4.0),
             jpeg_quality=_int(env, "JPEG_QUALITY", 70, 30, 90),
             subscriber_queue_size=_int(env, "SUBSCRIBER_QUEUE_SIZE", 120, 10, 1000),
         )

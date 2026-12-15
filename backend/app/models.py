@@ -62,6 +62,8 @@ class MessageType(str, Enum):
     action_completed = "action.completed"
     action_failed = "action.failed"
     browser_frame = "browser.frame"
+    browser_pointer = "browser.pointer"
+    browser_view = "browser.view"
     safety_alert = "safety.alert"
     approval_required = "approval.required"
     approval_resolved = "approval.resolved"

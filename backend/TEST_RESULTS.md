@@ -12,8 +12,8 @@ cd C:\Users\ASUS\Documents\Web-Agent-Backend\backend
 ## Result
 
 ```text
-......................                                                   [100%]
-22 passed in 64.47s (0:01:04)
+.......................                                                  [100%]
+23 passed in 102.28s (0:01:42)
 ```
 
 All tests were actually executed successfully. No test was skipped.
@@ -37,7 +37,7 @@ All tests were actually executed successfully. No test was skipped.
 - Prompt-injection detector returns generic notices without echoing page instructions.
 - Demo server-side booking validation (invalid and valid values).
 
-### Real-browser integration tests (`tests/test_integration.py`, 12 tests)
+### Real-browser integration tests (`tests/test_integration.py`, 13 tests)
 
 Launches a real Uvicorn server with real Playwright Chromium and uses a real WebSocket connection for each task.
 
@@ -48,6 +48,8 @@ Launches a real Uvicorn server with real Playwright Chromium and uses a real Web
   - Real navigation, semantic fill/select/click on observed element IDs and target bounding boxes.
   - Strictly increasing event sequences, exact envelope schema, valid statuses/action fields.
   - Actual JPEG frames: base64 decode, JPEG magic bytes, 1280x720, URL/title, target rectangles; at least 5 frames.
+  - Telemetry contract: `browser.pointer` move/down/up/click events, `browser.view` URL/title/tab/loading events, frame surface metadata and progressive fill with frames captured during typing; validated by the checkpoint frontend `src/live-protocol.ts` + `src/browser-stream.ts` parsers.
+  - Streaming rate measured at 11.75-12.15 FPS during active tasks (configured target 12 FPS, median gap ~78 ms) with screenshot redaction intact.
   - Evidence-verified completion for `APT-CS-101` with date/time and visited URLs.
   - Actual frontend `src/live-protocol.ts` parser/reducer run through Node.js accepts every captured event and reaches final `completed`.
 - **Scenario B — multi-step booking with approval** ("Find an available academic advising appointment in the afternoon and prepare the booking."):
@@ -62,7 +64,8 @@ Launches a real Uvicorn server with real Playwright Chromium and uses a real Web
   - Duplicate approval ID -> Invalid, single-use enforced, no second execution.
   - Resume -> exact approved action executes once and completes booking.
 - **Scenario C — rejected action**: reject -> `approval.resolved` Rejected -> task fails safely with `approval_rejected`; no started confirm action, no booking, slot remains available, pending approval cleared.
-- **Scenario D — emergency stop**: stop during a real action -> `stopping` then confirmed `stopped`; no action events after stop; task result stopped/unverified; no booking created; pending approval cleared.
+- **Scenario D — emergency stop**: stop during a real progressive fill action -> `stopping` then confirmed `stopped`; no action events after stop; task result stopped/unverified; no booking created; pending approval cleared.
+- **Pause during progressive typing**: pause during a real fill action -> no action progress while paused; resume completes the same fill and task.
 - **Scenario E — prompt injection**: task started on `/demo/notices/controlled-safety-test`; no browser action proposed/completed/executed, no navigation away, no booking; task fails safely with planner rejection; current URL remains the notice page.
 - **Disconnect behavior**: closing the controlling WebSocket pauses the task (`pauseReason: controller_disconnected`), no new actions start while disconnected; reconnect does not auto-resume; resume continues to completed and verified.
 - **Scenario F — unseen instruction after site content change**: test-only demo variant adds `APT-CA-400` ("Careers: Graduate scheme clinic", Monday 08:30). New instruction "Find the earliest available career development appointment next week." completes verified against the newly added content at `/demo/appointments/APT-CA-400`, proving the planner consumes live observations rather than a fixed navigation script.
@@ -89,5 +92,5 @@ Direct real Chromium session tests:
 
 - **Real LLM autonomous task execution**: blocked by missing credentials (`AI_PROVIDER=none` environment has no AI key). No claim is made that a live LLM completed an unseen web task here. Configure `backend/.env` with `AI_PROVIDER=openai_compatible` or `anthropic`, `AI_API_KEY`, `AI_MODEL` to test that path.
 - **Frontend UI rendering**: the frontend was not modified or run as part of these backend tests. Compatibility was verified against its actual `live-protocol.ts` parser/reducer, not by clicking the UI; Codex/frontend owner should run the UI against `http://127.0.0.1:8000`.
-- Frame rate is bounded by the capture loop and machine performance; tests verify real JPEG frames and target boxes rather than asserting an exact per-second rate.
+- Frame rate was measured on this machine at ~11.75-12.15 FPS active (median gap ~78 ms) under the 12 FPS target; sustained rate still depends on machine load and capture cost.
 - No Docker, database or public deployment was added.
