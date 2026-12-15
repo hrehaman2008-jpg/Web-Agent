@@ -11,11 +11,11 @@ export interface AgentMessage {
   type: MessageType
   payload: Record<string, unknown>
 }
-const statuses = ['queued', 'running', 'paused', 'awaiting_approval', 'stopping', 'stopped', 'completed', 'failed'] as const
+const statuses = ['queued', 'planning', 'running', 'paused', 'awaiting_approval', 'stopping', 'stopped', 'completed', 'failed'] as const
 export type TaskStatus = typeof statuses[number]
-export type Connection = 'connecting' | 'connected' | 'connection lost' | 'closed'
+export type Connection = 'connecting' | 'connected' | 'connection lost' | 'reconnecting' | 'protocol mismatch' | 'closed'
 export type SafetyLevel = 'Informational' | 'Allowed' | 'Attention required' | 'Approval required' | 'Blocked' | 'Failed'
-export type ActionState = 'Pending' | 'In progress' | 'Completed' | 'Failed'
+export type ActionState = 'Pending' | 'In progress' | 'Completed' | 'Failed' | 'Blocked'
 export type Target = { x: number; y: number; width: number; height: number }
 export type BrowserFrame = {
   image: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; width: number; height: number
@@ -23,16 +23,22 @@ export type BrowserFrame = {
 }
 export type Approval = {
   id: string; actionId: string; description: string; operation: string; destination: string
-  reason: string; dataSummary: string; consequence: string
+  reason: string; dataSummary: string; consequence: string; expiresAt?: string
 }
 export type LiveEntry = {
   sequence: number; timestamp: string; operation: string; label: string; description: string
   destination: string; status: string; result: string; evidence: string; safety?: SafetyLevel
 }
 export type LiveAction = LiveEntry & { id: string; parent: string; state: ActionState }
+export type LiveResult = {
+  summary: string; outcome: 'Verified' | 'Partial completion' | 'Unverified'
+  evidence: string; limitations: string; sources: { url: string; title: string }[]
+}
+export const FEED_LIMIT = 250
+export const ACTION_LIMIT = 96
 export type LiveTask = {
   id: string; instruction: string; startUrl: string | null; status: TaskStatus; sequence: number
-  entries: LiveEntry[]; actions: LiveAction[]; approvals: Approval[]; result: string; error: string; announcement: string
+  entries: LiveEntry[]; actions: LiveAction[]; approvals: Approval[]; result: LiveResult | null; error: string; announcement: string; omittedEntries: number; omittedActions: number
 }
 export type CommandType = 'pause' | 'resume' | 'stop' | 'approve' | 'reject'
 export type TaskCommand =
@@ -41,7 +47,7 @@ export type TaskCommand =
 
 export const terminalLive = (status: TaskStatus) => ['stopped', 'completed', 'failed'].includes(status)
 export const statusLabel: Record<TaskStatus, string> = {
-  queued: 'Queued', running: 'Running', paused: 'Paused', awaiting_approval: 'Awaiting approval',
+  queued: 'Queued', planning: 'Planning', running: 'Running', paused: 'Paused', awaiting_approval: 'Awaiting approval',
   stopping: 'Stopping', stopped: 'Stopped', completed: 'Completed', failed: 'Failed',
 }
 export function record(value: unknown): Record<string, unknown> | undefined {
@@ -49,26 +55,90 @@ export function record(value: unknown): Record<string, unknown> | undefined {
 }
 export const string = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 10000) : ''
 export const readStatus = (value: unknown): TaskStatus | undefined => statuses.find(item => item === value)
-export const describe = (value: unknown): string => {
+export function describe(value: unknown, depth = 0): string {
+  if (depth > 2) return ''
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   if (typeof value === 'string') return string(value)
-  if (Array.isArray(value)) return value.slice(0, 20).map(describe).filter(Boolean).join('\n')
+  if (Array.isArray(value)) return value.slice(0, 20).map(item => describe(item, depth + 1)).filter(Boolean).join('\n').slice(0, 10000)
   const data = record(value)
   if (!data) return ''
-  return string(data.summary) || string(data.description) || string(data.message) || string(data.text) || string(data.url) || JSON.stringify(data).slice(0, 10000)
+  return string(data.summary) || string(data.description) || string(data.message) || string(data.error) || string(data.text) || string(data.url)
 }
 
-export function parseMessage(raw: unknown, taskId: string, after: number): AgentMessage | undefined {
+export function authoritativeStatus(current: TaskStatus, next: TaskStatus | undefined) {
+  return terminalLive(current) ? current : next ?? current
+}
+
+export function readApproval(value: unknown): Approval | undefined {
+  const data = record(value)
+  const id = string(data?.approvalId)
+  if (!data || !id) return undefined
+  const expiresAt = string(data.expiresAt)
+  return {
+    id, actionId: string(data.actionId), description: string(data.description) || 'Approval requested by the backend.',
+    operation: string(data.operation), destination: string(data.destination) || string(data.url),
+    dataSummary: describe(data.dataSummary), consequence: describe(data.consequence),
+    reason: string(data.reason) || string(data.risk), expiresAt: Number.isFinite(Date.parse(expiresAt)) ? expiresAt : undefined,
+  }
+}
+
+export function approvalExpired(approval: Approval, now = Date.now()) {
+  return Boolean(approval.expiresAt && Date.parse(approval.expiresAt) <= now)
+}
+
+export function readResult(value: Record<string, unknown>): LiveResult {
+  const result = record(value.result) ?? value
+  const outcome = (string(result.outcome) || string(result.verificationStatus)).toLowerCase()
+  const list = result.evidence ?? value.evidence
+  const evidence = Array.isArray(list) ? list.slice(0, 30).map(item => {
+    const detail = record(item)
+    const phrase = string(detail?.phrase)
+    if (phrase) return (detail?.found === true ? 'Observed: ' : detail?.found === false ? 'Not found: ' : '') + phrase
+    return describe(detail?.value ?? item)
+  }).filter(Boolean).join('\n').slice(0, 10000) : describe(list)
+  const verifiedEvidence = Array.isArray(list) ? list.some(item => {
+    const detail = record(item)
+    return detail?.found !== false && Boolean(string(detail?.phrase) || describe(detail?.value ?? item))
+  }) : Boolean(evidence)
+  const urls = result.sources ?? result.visitedPages ?? result.visitedUrls
+  const sources = Array.isArray(urls) ? urls.slice(0, 25).flatMap(item => {
+    const data = record(item)
+    const url = string(data?.url) || string(item)
+    try {
+      const parsed = new URL(url)
+      return (['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password)
+        ? [{ url: parsed.href, title: string(data?.title) || parsed.hostname }] : []
+    } catch { return [] }
+  }) : []
+  return {
+    summary: string(result.result) || describe(value.result) || string(result.summary) || string(value.description) || string(value.message),
+    outcome: result.partial === true || outcome === 'partial' || outcome === 'partial_completion' ? 'Partial completion'
+      : verifiedEvidence && (outcome === 'verified' || result.verified === true) ? 'Verified' : 'Unverified',
+    evidence, limitations: describe(result.limitations) || string(result.unverifiedReason), sources,
+  }
+}
+
+export function inspectMessage(raw: unknown, taskId: string, after: number): AgentMessage | 'protocol mismatch' | undefined {
   if (typeof raw !== 'string' || raw.length > 12_000_000) return undefined
   let data: Record<string, unknown> | undefined
   try { data = record(JSON.parse(raw)) } catch { return undefined }
-  if (!data || data.version !== 1 || data.taskId !== taskId) return undefined
+  if (!data || data.taskId !== taskId) return undefined
+  if (typeof data.version === 'number' && data.version !== 1) return 'protocol mismatch'
+  if (data.version !== 1) return undefined
   const { sequence, timestamp } = data
   const type = messageTypes.find(candidate => candidate === data.type)
   const payload = record(data.payload)
   if (typeof sequence !== 'number' || sequence < 0 || !Number.isSafeInteger(sequence) || sequence <= after) return undefined
   if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) || !type || !payload) return undefined
+  if (type === 'task.status' && !readStatus(payload.status)) return undefined
+  if (type.startsWith('action.') && !string(payload.actionId)) return undefined
+  if (type.startsWith('approval.') && !string(payload.approvalId)) return undefined
   return { version: 1, taskId, sequence, timestamp, type, payload }
+}
+
+export function parseMessage(raw: unknown, taskId: string, after: number) {
+  const event = inspectMessage(raw, taskId, after)
+  return event === 'protocol mismatch' ? undefined : event
 }
 
 const dimension = (value: unknown): value is number =>
@@ -108,7 +178,7 @@ const safetyLabels: Record<string, SafetyLevel> = {
 }
 
 export function newLiveTask(id: string, instruction: string, startUrl: string | null, status: TaskStatus): LiveTask {
-  return { id, instruction, startUrl, status, sequence: -1, entries: [], actions: [], approvals: [], result: '', error: '', announcement: 'Live task ' + statusLabel[status].toLowerCase() + '.' }
+  return { id, instruction, startUrl, status, sequence: -1, entries: [], actions: [], approvals: [], result: null, error: '', announcement: 'Live task ' + statusLabel[status].toLowerCase() + '.', omittedEntries: 0, omittedActions: 0 }
 }
 
 export function reduceMessage(task: LiveTask, event: AgentMessage): LiveTask {
@@ -123,13 +193,15 @@ export function reduceMessage(task: LiveTask, event: AgentMessage): LiveTask {
   if (event.type in actionStates) {
     const id = string(p.actionId)
     if (!id) return next
-    const state = actionStates[event.type as keyof typeof actionStates]
+    const proposedState = actionStates[event.type as keyof typeof actionStates]
+    const state = proposedState === 'Failed' && (record(p.result)?.status === 'blocked' || p.status === 'blocked') ? 'Blocked' : proposedState
     const prior = task.actions.find(action => action.id === id)
+    if (prior && ['Completed', 'Failed', 'Blocked'].includes(prior.state) && ['Pending', 'In progress'].includes(state)) return next
     entry.label ||= prior?.label || entry.operation || 'Browser action'
     entry.operation ||= prior?.operation || ''
     entry.destination ||= prior?.destination || ''
     entry.status = state
-    const action = {
+    const action: LiveAction = {
       ...entry, id, state, parent: string(p.parentActionId) || prior?.parent || '',
       description: entry.description || prior?.description || '',
       evidence: entry.evidence || prior?.evidence || '', result: entry.result || prior?.result || '',
@@ -139,20 +211,16 @@ export function reduceMessage(task: LiveTask, event: AgentMessage): LiveTask {
   } else if (event.type === 'task.status') {
     const status = readStatus(p.status)
     if (!status) return next
+    if (authoritativeStatus(task.status, status) !== status) return next
     next.status = status
     entry.status = statusLabel[status]
     entry.label ||= 'Task ' + entry.status.toLowerCase()
     if (status === task.status && !entry.description && !entry.result) return next
     next.announcement = entry.label + '. ' + entry.description
   } else if (event.type === 'approval.required') {
-    const id = string(p.approvalId)
-    if (!id) return next
-    const approval = {
-      id, actionId: string(p.actionId), description: entry.description || 'Approval requested by the backend.',
-      operation: entry.operation, destination: entry.destination, dataSummary: describe(p.dataSummary),
-      consequence: describe(p.consequence), reason: string(p.reason) || string(p.risk),
-    }
-    next.approvals = [...task.approvals.filter(item => item.id !== id), approval]
+    const approval = readApproval(p)
+    if (!approval || terminalLive(task.status)) return next
+    next.approvals = [...task.approvals.filter(item => item.id !== approval.id), approval]
     entry.status = entry.safety = 'Approval required'
     entry.label ||= 'Approval required'
     next.announcement = 'Approval required. ' + approval.description + ' ' + approval.consequence
@@ -168,25 +236,40 @@ export function reduceMessage(task: LiveTask, event: AgentMessage): LiveTask {
     next.announcement = entry.label + '. ' + entry.status + '.'
   } else if (event.type === 'safety.alert') {
     const category = (string(p.category) || string(p.severity) || string(p.level) || string(p.status)).toLowerCase().replace(/[ -]+/g, '_')
-    entry.status = entry.safety = safetyLabels[category] ?? 'Informational'
+    entry.status = entry.safety = (Object.hasOwn(safetyLabels, category) ? safetyLabels[category] : undefined) ?? 'Informational'
+    const actionId = string(p.actionId)
+    if (entry.status === 'Blocked' && actionId) {
+      const previous = task.actions.find(action => action.id === actionId)
+      if (previous && (previous.state === 'Pending' || previous.state === 'In progress')) {
+        next.actions = task.actions.map(action => action.id === actionId ? { ...action, state: 'Blocked', status: 'Blocked', sequence: event.sequence } : action)
+      }
+    }
     entry.label ||= entry.status
     if (['Blocked', 'Approval required', 'Failed', 'Attention required'].includes(entry.status)) {
       next.announcement = entry.status + '. ' + (entry.description || entry.label)
     }
   } else if (event.type === 'task.result') {
     entry.label ||= 'Task result'
-    entry.status = readStatus(p.status) ? statusLabel[readStatus(p.status)!] : 'Result received'
-    next.result = entry.result || string(p.summary) || entry.description
-    next.status = readStatus(p.status) ?? next.status
-    next.announcement = next.result ? 'Task result. ' + next.result : 'Task result received.'
+    const result = readResult(p)
+    entry.status = result.outcome
+    entry.result = result.summary
+    entry.evidence = result.evidence
+    next.result = result
+    next.status = authoritativeStatus(task.status, readStatus(p.status))
+    next.announcement = result.summary ? 'Task result. ' + result.summary : 'Task result received.'
   } else if (event.type === 'task.error') {
     entry.label ||= 'Task error'
     entry.status = entry.safety = 'Failed'
     next.error = entry.description || entry.result || 'The backend reported a task error.'
-    next.status = readStatus(p.status) ?? 'failed'
+    next.status = authoritativeStatus(task.status, readStatus(p.status))
     next.announcement = 'Task error. ' + next.error
   }
-  next.entries = [...task.entries, entry]
+  next.entries = [...task.entries, entry].slice(-FEED_LIMIT)
+  if (task.entries.length === FEED_LIMIT) next.omittedEntries++
+  if (next.actions.length > ACTION_LIMIT) {
+    next.omittedActions += next.actions.length - ACTION_LIMIT
+    next.actions = next.actions.slice(-ACTION_LIMIT)
+  }
   if (terminalLive(next.status)) next.approvals = []
   return next
 }

@@ -42,20 +42,31 @@ Listen and Simplify offer three information levels. Guided Assistance uses actua
 
 Select **Live · backend required** in the composer to start a real backend task. Demo remains the default and uses the local simulation. Live mode accepts a free-form instruction and optional starting URL. Use **Observe** for the browser stream, **Activity Feed** for backend events, and **Safety Monitor** for decisions and approvals. These panels open one at a time. The task state and Emergency Stop remain available while you switch panels. Pause, Resume, and Stop also work from Assist Voice.
 
-The default backend origin is `http://127.0.0.1:8000`. To use another backend, set `VITE_AGENT_BASE_URL` in `.env.local` and restart Vite. The backend must allow the frontend origin for HTTP requests and accept its WebSocket origin. For an HTTPS deployment, use a compatible secure backend endpoint.
+The default backend origin is `http://127.0.0.1:8000`. To use another backend, set `VITE_BACKEND_URL` in `.env.local` (the earlier `VITE_AGENT_BASE_URL` is a fallback) and restart Vite. The backend must allow the frontend origin for HTTP requests and accept its WebSocket origin. For an HTTPS deployment, use a compatible secure backend endpoint.
 
 ### Backend handoff
 
 - The frontend checks `GET /api/health`, posts `{ instruction, startUrl }` to `POST /api/tasks`, and connects to `/ws/tasks/{taskId}`. Use `null` when no starting URL is provided. Creation must return `{ taskId, status }`. The frontend also reads `GET /api/tasks/{taskId}` for status reconciliation.
-- Send version 1 JSON envelopes with the same task ID and strictly increasing task-scoped sequence numbers, including frames. Use ISO timestamps. Duplicate, out-of-order, mismatched, or invalid messages are ignored. To recover missed feed items, replay events with their original sequence when reconnecting. A status snapshot updates the task status but does not invent missing events.
+- Send version 1 JSON envelopes with the same task ID and strictly increasing task-scoped sequence numbers, including frames. Use ISO timestamps. The frontend keeps separate watermarks for frames and other events, so a fresh high-rate frame cannot suppress missed action events on reconnect. Duplicate and out-of-order messages within each stream are ignored. Replay missed non-frame events at their original sequence numbers. `GET /api/tasks/{taskId}` can reconcile status, pending approvals, results and its bounded event history. Events absent from both the snapshot and the WebSocket remain unknown.
 - Send browser frame bytes as base64 without a data-URL prefix. The renderer supports JPEG, PNG, and WebP. Width, height, and target coordinates use source pixels. The latest frame stays visible after a disconnect and is labelled as such. Browser content is displayed as a screenshot.
 - Send a unique approval ID with the destination, data summary, consequence, and reason or risk classification. Use an explicit value such as “None” if a field is inapplicable. Approval and rejection are sent once per ID in the current session. The backend resolves the decision and should enforce idempotency and task ownership. No approval is resent on reconnect.
 - Pause, resume, and stop requests are acknowledged by backend status events. A stop is shown as complete only after a `stopped` status event or snapshot. If the connection drops before confirmation, the user can request Stop again after reconnecting. Emergency Stop cannot undo completed actions.
-- Live event data stays in memory for the current browser session. The existing saved history continues to cover simulated tasks. The frontend does not perform browser actions or make safety decisions.
+- Activity and route history stay in browser memory, bounded to the latest 250 events and 96 actions. After a disconnect, the controls wait for a pending approval in an authoritative task snapshot or a new approval event. The frontend honours the backend’s approval deadline when it is present. Previously sent decisions remain locked by approval ID. Automatic socket reconnect backs off for five attempts before manual retry. Live event data stays in memory for the current browser session. The existing saved history continues to cover simulated tasks. The frontend does not perform browser actions or make safety decisions.
+
+### Integration checklist
+
+| Area | Confirmed from the backend workspace | Still to verify with Freebuff |
+| --- | --- | --- |
+| Tasks and commands | Create request uses instruction and startUrl. The task envelope, statuses, and five command types match the frontend. | Validate live endpoints and status snapshots. The frontend recognises planning if it is added to the wire protocol. |
+| Readiness | The planner helper defines mode, configured and autonomousPlanning. | Confirm how /api/health nests planner information, whether browser.available is published, and what the startup response looks like. Capabilities are unknown when fields are absent. |
+| Frames | The browser implementation prepares JPEG, dimensions, title, URL, target, and an explicit unavailable response with a reason. | Verify live redacted JPEG delivery, real frame timing and target alignment. |
+| Reconnect and approvals | The schema requires approvalId for approve and reject. | Verify original-sequence replay, task snapshot reconciliation, and server handling of repeated Stop. |
+| Results and controlled site | The task implementation now provides visited pages, observed evidence, explicit verification and partial outcomes. The frontend displays verification only when the backend supplies evidence and reports verification. | Confirm the exact controlled start URL, result outcome and evidence structure, approval rejections, and all command acknowledgements. |
+
+Run `npm test` for isolated protocol fixtures. For the browser fixture harness, build first and run `npm run test:browser` with Playwright installed and Chrome available. Set `WEB_AGENT_PLAYWRIGHT` and `WEB_AGENT_AXE` to resolve the test packages from an external directory if needed. `WEB_AGENT_CHROME` can point to a Chrome executable. The harness intercepts HTTP and WebSocket messages and never starts a browser-agent backend.
 
 ## Simulation and integration
 
 The fixtures in `src/engine.ts` simulate page exploration, searches, form preparation, alternate routes, evidence and verification. The browser panel displays sample content. A supplied website address labels the route without being opened. Unsupported instructions produce an explanation.
 
 The route chart, transcript, inspector and history use the same `AgentEvent` records. A production integration would replace the timed transitions with an API or event stream, connect browser previews and evidence to the engine, and send input, pause, stop and approval actions through the same task lifecycle. History and preferences currently use browser storage.
-

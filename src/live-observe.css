@@ -101,3 +101,14 @@
   .live-feed summary strong { grid-column: 1; grid-row: 2; }
   .live-feed summary .status-pill, .live-feed summary::after { grid-column: 2; grid-row: 2; }
 }
+.live-onboarding { max-width: 37rem; margin: .85rem auto 0; text-align: left; font-size: .9em; color: var(--sub); }
+.live-onboarding > div { margin: .6em 0 .2em; padding: .55em 0; border-block: 1px solid var(--line); }
+.live-onboarding > div p:first-child { color: var(--ink); font-weight: 650; }
+.live-assist-summary { border-block: 1px solid var(--line); padding: .65rem 0; }
+.live-assist-summary h2 { font-size: 1.26em; }
+.live-assist-summary p { margin: .4em 0; }
+.live-result { margin: .8rem 0 1rem; }
+.live-result .status-pill { margin: .65em 0 0; }
+.live-result details { padding-block: .55em; }
+.live-result h3 { margin-top: .7em; }
+.live-result a { color: var(--ink); }

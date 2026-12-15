@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "scripts": { "dev": "vite --host 127.0.0.1", "build": "tsc --noEmit && vite build", "preview": "vite preview --host 127.0.0.1" },
+  "scripts": { "test": "node --test tests/protocol.test.mjs", "test:browser": "node tests/live-browser.cjs", "dev": "vite --host 127.0.0.1", "build": "tsc --noEmit && vite build", "preview": "vite preview --host 127.0.0.1" },
   "dependencies": { "lucide-react": "^0.577.0", "motion": "^12.0.0", "react": "^19.0.0", "react-dom": "^19.0.0" },
   "devDependencies": { "@types/react": "^19.0.0", "@types/react-dom": "^19.0.0", "typescript": "^5.9.0", "vite": "^7.0.0" }
 }

@@ -9,6 +9,7 @@ import { useSpeaker, useVoice } from './speech'
 import { defaults, Environment, Modal, readStored, Settings as PreferencesForm, Waymark, writeStored, type Preferences } from './chrome'
 import { Access, announcement, Execution, Help, History, terminal, tools, type Tool } from './workspaces'
 import { LiveObserve } from './live-observe'
+import { readinessBlocker } from './backend-client'
 import { useLiveSession } from './live-session'
 import { statusLabel, terminalLive } from './live-protocol'
 import './style.css'
@@ -55,11 +56,16 @@ function App() {
   const activeLive = Boolean(live.task && !terminalLive(live.task.status))
   const liveContext = Boolean(live.task && (activeLive || view === 'live' || view === 'access' && executionMode === 'live'))
   const liveTask = liveContext ? live.task : null
-  const latest = liveTask ? (live.connection === 'connection lost' ? 'Live connection lost. ' : '') + liveTask.announcement : announcement(run)
+  const interrupted = ['connection lost', 'reconnecting', 'protocol mismatch'].includes(live.connection)
+  const latest = liveTask ? (interrupted ? live.notice + ' ' : '') + liveTask.announcement : announcement(run)
+  const backendBlocker = executionMode === 'live' ? readinessBlocker(live.readiness) : ''
   const inspected = dialog?.key === 'inspect'
     ? (dialog.run.id === run?.id ? run : dialog.run)?.events.find(event => event.id === dialog.eventId) : undefined
   const spring = still ? { duration: 0 } : { type: 'spring' as const, duration: .52, bounce: .06 }
 
+  useEffect(() => {
+    if (view === 'home' && executionMode === 'live' && !activeLive && !live.starting) void live.refreshHealth()
+  }, [executionMode, view])
   useEffect(() => { writeStored('wayfarer.preferences', prefs) }, [prefs])
   useEffect(() => { writeStored('wayfarer.history', history) }, [history])
   useEffect(() => {
@@ -74,7 +80,7 @@ function App() {
   useEffect(() => {
     if ((!run && !liveTask) || !prefs.spoken || lastSpoken.current === latest) return
     const priority = liveTask
-      ? live.connection === 'connection lost' || liveTask.status === 'stopping' || terminalLive(liveTask.status) || /^(Approval required|Blocked|Task error|Attention required)\./.test(liveTask.announcement)
+      ? interrupted || liveTask.status === 'stopping' || terminalLive(liveTask.status) || /^(Approval required|Blocked|Task error|Attention required)\./.test(liveTask.announcement)
       : Boolean(run && ['Approval required', 'Input required', 'Stopped', 'Verified'].includes(run.status))
     lastSpoken.current = latest
     if (speaker.state === 'idle' || priority) play(latest)
@@ -130,7 +136,7 @@ function App() {
   function launch(value: string, guided = false) {
     if (activeLive) { navigate('live'); return }
     if (activeRun) { openRun(); return }
-    if (live.starting) return
+    if (live.starting || executionMode === 'live' && !guided && (live.uncertain || backendBlocker)) return
     const instruction = value.trim()
     if (!instruction) { setFormError('Enter an instruction to start a preview.'); taskRef.current?.focus(); return }
     let destination = ''
@@ -302,6 +308,7 @@ function App() {
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{latest}</p>
       <main id="main" ref={mainRef} tabIndex={-1} className={view === 'home' ? 'home-main' : 'workspace'}>
         {live.task && view !== 'live' && <div className="live-return"><button className="chip" type="button" onClick={() => navigate('live')}><Activity size={16} />{activeLive ? 'Return to live execution' : 'View last live execution'}</button></div>}
+        {view === 'access' && liveTask && <section className="live-return live-assist-summary" aria-label="Live execution summary"><h2>Live execution summary</h2><p>{latest}</p><button className="text-button" type="button" onClick={() => play(reading || latest)}>Repeat announcement</button></section>}
         {view === 'live' && live.task && <LiveObserve key={live.task.id} session={live} still={still} read={play} />}
         {view === 'home' && <section className="hero" aria-labelledby="hero-heading">
           <h1 id="hero-heading">The web, by intention.</h1>
@@ -318,15 +325,24 @@ function App() {
               <div className="composer-controls">
                 {task && <button className="icon-button clear-task" type="button" aria-label="Clear instruction" title="Clear instruction" onClick={() => { setTask(''); setFormError(''); taskRef.current?.focus() }}><X size={18} /></button>}
                 <button className={'mic-button' + (voice.listening ? ' listening' : '')} type="button" aria-label={voice.listening ? 'Stop listening' : 'Dictate instruction'} aria-pressed={voice.listening} title="Voice input" onClick={() => voice.toggle(false)}><Mic size={26} /></button>
-                <button className="submit" type="submit" disabled={live.starting} aria-label={executionMode === 'live' ? 'Start live task' : 'Start task preview'} title="Start task"><ArrowRight size={31} strokeWidth={1.65} /></button>
+                <button className="submit" type="submit" disabled={live.starting || executionMode === 'live' && (live.uncertain || Boolean(backendBlocker))} aria-label={executionMode === 'live' ? 'Start live task' : 'Start task preview'} title="Start task"><ArrowRight size={31} strokeWidth={1.65} /></button>
               </div>
             </div>
             <div className="composer-meta">
               <div className="execution-mode"><label htmlFor="execution-mode">Execution</label><select id="execution-mode" value={executionMode} onChange={event => setExecutionMode(event.target.value === 'live' ? 'live' : 'demo')}><option value="demo">Demo · simulated</option><option value="live">Live · backend required</option></select></div>
-              <button className="text-button" type="button" aria-expanded={targetOpen} aria-controls="target-field" onClick={() => setTargetOpen(!targetOpen)}><Link2 size={14} /> {target ? 'Target website' : 'Add a website'}</button>
+              {executionMode === 'demo' && <button className="text-button" type="button" aria-expanded={targetOpen} aria-controls="target-field" onClick={() => setTargetOpen(!targetOpen)}><Link2 size={14} /> {target ? 'Target website' : 'Add a website'}</button>}
               {activeRun && <button className="text-button" type="button" onClick={() => openRun()}>Return to active task <ArrowUpRight size={14} /></button>}
             </div>
-            <div id="target-field" hidden={!targetOpen}><label className="target-label" htmlFor="target">Target website <small>{executionMode === 'live' ? 'Optional · starting page' : 'Optional · preview label'}</small></label><input id="target" type="url" autoComplete="url" value={target} placeholder="https://example.org" onChange={event => { setTarget(event.target.value); setFormError('') }} /></div>
+            <div id="target-field" hidden={!targetOpen && executionMode !== 'live'}><label className="target-label" htmlFor="target">{executionMode === 'live' ? 'Starting website' : 'Target website'} <small>{executionMode === 'live' ? 'Optional · HTTPS or HTTP' : 'Optional · preview label'}</small></label><input id="target" type="url" autoComplete="url" maxLength={2048} value={target} placeholder="https://example.org" onChange={event => { setTarget(event.target.value); setFormError('') }} /></div>
+            {executionMode === 'live' && <section className="live-onboarding" aria-label="Live readiness">
+              <p>Live tasks use the connected browser agent. Review sensitive steps in Safety Monitor. Pause and Emergency Stop remain available during execution.</p>
+              <div role="status" aria-live="polite">
+                <p>{({ unchecked: 'Backend status unknown', checking: 'Checking backend', reachable: 'Backend reachable', starting: 'Backend starting or temporarily unavailable', unavailable: 'Backend unavailable' })[live.readiness.transport]}</p>
+                <p>Browser {live.readiness.browser} · {({ unknown: 'AI planning unknown', configured: 'AI planning configured', unconfigured: 'AI provider unconfigured', scripted: 'Scripted browser test mode' })[live.readiness.planning]}</p>
+                {live.readiness.message && <p>{live.readiness.message}</p>}
+              </div>
+              <button className="text-button" type="button" disabled={live.starting || live.readiness.transport === 'checking'} onClick={() => { void live.refreshHealth() }}>Check backend again</button>
+            </section>}
             {executionMode === 'live' && live.starting && <p className="feedback" role="status">Connecting to the live backend…</p>}
             {executionMode === 'live' && live.error && <p className="feedback error" role="alert">{live.error}</p>}
             {formError && <p id="task-error" className="feedback error" role="alert">{formError}</p>}
@@ -364,5 +380,3 @@ function App() {
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
-
-
