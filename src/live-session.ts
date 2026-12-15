@@ -5,27 +5,17 @@ import {
   type AgentMessage, type BrowserFrame, type CommandType, type Connection, type LiveTask, type TaskStatus,
 } from './live-protocol'
 
-type Observer = (frame: BrowserFrame | null) => void
+import { latestValue, readBrowserView, readPointer, surfaceOf, timestamp, type BrowserView, type Pointer, type StreamInfo } from './browser-stream'
+
+export type ObservedFrame = BrowserFrame & StreamInfo
 export function createFrameChannel() {
-  let latest: BrowserFrame | null = null
-  const observers = new Set<Observer>()
-  return {
-    publish(frame: BrowserFrame | null) {
-      latest = frame
-      observers.forEach(observer => observer(frame))
-    },
-    subscribe(observer: Observer) {
-      observers.add(observer)
-      observer(latest)
-      return () => { observers.delete(observer) }
-    },
-  }
+  return { ...latestValue<ObservedFrame>(), pointer: latestValue<Pointer>() }
 }
 export type FrameChannel = ReturnType<typeof createFrameChannel>
-type PageInfo = { title: string; url: string; target: boolean; unavailable: string }
+type PageInfo = BrowserView & { target: boolean; unavailable: string; transport: StreamInfo['transport']; pointer: boolean }
 type Control = 'pause' | 'resume' | 'stop'
 type RequestState = { kind: Control; retry: boolean }
-const emptyPage: PageInfo = { title: '', url: '', target: false, unavailable: '' }
+const emptyPage: PageInfo = { ...readBrowserView({}), target: false, unavailable: '', transport: 'screenshots', pointer: false }
 const reconnectDelays = [1000, 2000, 4000, 8000, 12000]
 const confirmedStop = 'The backend confirmed the stop. Completed actions have not been undone.'
 
@@ -49,6 +39,8 @@ export function useLiveSession() {
   const uncertainRef = useRef(false)
   const cursor = useRef(-1)
   const frameSequence = useRef(-1)
+  const pointerSequence = useRef(-1)
+  const viewSequence = useRef(-1)
   const lastFrameAt = useRef(0)
   const revision = useRef(0)
   const healthRequest = useRef<AbortController | null>(null)
@@ -77,7 +69,9 @@ export function useLiveSession() {
   }
   function updatePage(value: PageInfo) {
     const prior = pageRef.current
-    if (value.title !== prior.title || value.url !== prior.url || value.target !== prior.target || value.unavailable !== prior.unavailable) {
+    if (value.title !== prior.title || value.url !== prior.url || value.target !== prior.target || value.unavailable !== prior.unavailable || value.transport !== prior.transport || value.pointer !== prior.pointer
+      || value.viewportId !== prior.viewportId || value.tabId !== prior.tabId || value.activeTabId !== prior.activeTabId
+      || value.loading !== prior.loading || value.tabs !== prior.tabs) {
       pageRef.current = value
       setPage(value)
     }
@@ -117,6 +111,9 @@ export function useLiveSession() {
       if (!id || !status) throw Error('Task creation response did not match the protocol.')
       cursor.current = -1
       frameSequence.current = -1
+      pointerSequence.current = -1
+      viewSequence.current = -1
+      frames.pointer.publish(null)
       lastFrameAt.current = 0
       revision.current++
       lockedApprovals.current = new Map()
@@ -188,7 +185,7 @@ export function useLiveSession() {
           || (typeof payload?.taskId === 'string' && payload.taskId !== id) || revision.current !== before) return
         const events = (Array.isArray(payload?.events) ? payload.events.slice(-FEED_LIMIT) : []).flatMap(item => {
           const event = inspectMessage(JSON.stringify(item), id, cursor.current)
-          return event && event !== 'protocol mismatch' && event.type !== 'browser.frame' ? [event] : []
+          return event && event !== 'protocol mismatch' && !event.type.startsWith('browser.') ? [event] : []
         }).sort((first, second) => first.sequence - second.sequence)
         let restored = current
         for (const event of events) {
@@ -221,6 +218,7 @@ export function useLiveSession() {
       const current = taskRef.current
       if (!current || current.id !== id || terminalLive(current.status)) { setConnection('closed'); return }
       setConnection('connection lost')
+      frames.pointer.publish(null)
       if (current.approvals.length) updateTask({ ...current, approvals: [] })
       const pending = control.current
       if (pending?.kind === 'stop') {
@@ -276,6 +274,23 @@ export function useLiveSession() {
           return
         }
         if (!event) return
+        if (event.type === 'browser.pointer') {
+          if (event.sequence <= pointerSequence.current) return
+          const pointer = readPointer(event.payload, surfaceOf(event.payload), Date.parse(event.timestamp))
+          if (!pointer) return
+          pointerSequence.current = event.sequence
+          frames.pointer.publish(pointer)
+          updatePage({ ...pageRef.current, pointer: true })
+          return
+        }
+        if (event.type === 'browser.view') {
+          if (event.sequence <= viewSequence.current) return
+          viewSequence.current = event.sequence
+          const view = readBrowserView(event.payload)
+          const old = pageRef.current
+          updatePage({ ...old, ...view, tabs: Array.isArray(event.payload.tabs) ? view.tabs : old.tabs })
+          return
+        }
         if (event.type === 'browser.frame') {
           if (event.sequence <= frameSequence.current) return
           const frame = readFrame(event.payload)
@@ -287,12 +302,40 @@ export function useLiveSession() {
           if (frame) {
             lastFrameAt.current = performance.now()
             setStale(false)
-            frames.publish(frame)
-            updatePage({ title: frame.title, url: frame.url, target: Boolean(frame.target), unavailable: '' })
+            const meta = surfaceOf(event.payload)
+            const captured = timestamp(event.payload.capturedAt)
+            const capturedAt = Number.isFinite(captured) ? captured : Date.parse(event.timestamp)
+            const transport = event.payload.transport === 'screencast' ? 'screencast' : 'screenshots'
+            const previous = pageRef.current
+            let reportedPointer = previous.pointer
+            if (Object.hasOwn(event.payload, 'pointer') && event.sequence >= pointerSequence.current) {
+              const pointer = readPointer(event.payload.pointer, meta, capturedAt)
+              if (pointer || event.payload.pointer === null) {
+                pointerSequence.current = event.sequence
+                frames.pointer.publish(pointer ?? null)
+                reportedPointer ||= Boolean(pointer)
+              }
+            }
+            frames.publish({ ...frame, ...meta, capturedAt, transport })
+            if (event.sequence >= viewSequence.current) {
+              viewSequence.current = event.sequence
+              const view = readBrowserView(event.payload)
+              const sameTab = !meta.tabId || meta.tabId === previous.tabId
+              updatePage({
+                ...previous, ...meta, title: frame.title, url: frame.url, transport,
+                activeTabId: view.activeTabId || previous.activeTabId,
+                tabs: Array.isArray(event.payload.tabs) ? view.tabs : previous.tabs,
+                loading: view.loading ?? (sameTab ? previous.loading : null), pointer: reportedPointer,
+                target: Boolean(frame.target), unavailable: '',
+              })
+            } else {
+              updatePage({ ...previous, transport, pointer: reportedPointer, target: Boolean(frame.target), unavailable: '' })
+            }
           } else {
             frames.publish(null)
+            frames.pointer.publish(null)
             updatePage({
-              title: string(event.payload.title), url: string(event.payload.url), target: false,
+              ...pageRef.current, title: string(event.payload.title), url: string(event.payload.url), target: false,
               unavailable: string(event.payload.reason) || 'The backend did not make this screenshot available.',
             })
           }

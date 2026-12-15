@@ -7,6 +7,7 @@ const vite = await createServer({ configFile: false, server: { middlewareMode: t
 after(() => vite.close())
 const p = await vite.ssrLoadModule('/src/live-protocol.ts')
 const api = await vite.ssrLoadModule('/src/backend-client.ts')
+const stream = await vite.ssrLoadModule('/src/browser-stream.ts')
 const id = 'test-fixture-task'
 const stamp = '2026-01-01T12:00:00.000Z'
 const event = (sequence, type, payload) => ({ version: 1, taskId: id, sequence, type, timestamp: stamp, payload })
@@ -75,6 +76,26 @@ test('blocked actions, bounded history and structured evidence remain accurate',
   assert.equal(p.approvalExpired(p.readApproval({ approvalId: 'fixture', expiresAt: '2026-01-01T00:00:00Z' }), Date.parse(stamp)), true)
   assert.equal(p.describe({ reasoning: 'Private inference', internal: 'Never render unknown fields' }), '')
 })
+test('reported pointer coordinates only map onto the matching timely browser surface', () => {
+  const frame = { viewportId: 'viewport-a', tabId: 'tab-a', width: 1280, height: 800, capturedAt: Date.parse(stamp) }
+  assert.equal(stream.readPointer({ x: 300, y: 200 }, frame, frame.capturedAt), undefined)
+  const pointer = stream.readPointer({ x: 320, y: 200, visible: true, phase: 'click' }, frame, frame.capturedAt)
+  assert.deepEqual(stream.projectPointer(pointer, frame), { left: 25, top: 25 })
+  assert.equal(stream.projectPointer({ ...pointer, tabId: 'tab-b' }, frame), undefined)
+  assert.equal(stream.projectPointer({ ...pointer, at: frame.capturedAt - 1900 }, frame), undefined)
+  assert.equal(stream.projectPointer({ ...pointer, visible: false }, frame), undefined)
+  assert.deepEqual(stream.readBrowserView({ title: 'Fixture page' }).tabs, [])
+  assert.equal(p.inspectMessage(JSON.stringify(event(5, 'browser.pointer', { visible: false })), id, -1).type, 'browser.pointer')
+  const buffer = stream.latestValue()
+  buffer.publish('old')
+  buffer.publish('latest')
+  const values = []
+  const unsubscribe = buffer.subscribe(value => values.push(value))
+  unsubscribe()
+  buffer.publish('third')
+  assert.deepEqual(values, ['latest'])
+})
+
 test('JPEG dimensions, MIME types, targets and command wire format', () => {
   const frame = { image: 'YWJj', mimeType: 'image/jpeg', width: 100, height: 100, target: { x: -10, y: 30, width: 30, height: 100 } }
   assert.deepEqual(p.readFrame(frame).target, { x: 0, y: 30, width: 20, height: 70 })

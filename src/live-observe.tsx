@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { Activity, AlertTriangle, Check, CircleAlert, Globe2, Maximize, Minimize, Pause, Play, Shield, Square } from 'lucide-react'
 import { OperationIcon } from './route'
-import { approvalExpired, statusLabel, terminalLive, type BrowserFrame, type Connection, type LiveAction, type LiveEntry, type LiveTask, type SafetyLevel } from './live-protocol'
-import type { FrameChannel, LiveSession } from './live-session'
+import { BrowserViewport } from './live-viewport'
+import { approvalExpired, statusLabel, terminalLive, type Connection, type LiveAction, type LiveEntry, type LiveTask, type SafetyLevel } from './live-protocol'
+import type { LiveSession } from './live-session'
 
-type Panel = 'browser' | 'activity' | 'safety'
+type Panel = 'activity' | 'safety'
 const safetyStyle: Record<SafetyLevel, string> = {
   Informational: 'info', Allowed: 'allowed', 'Attention required': 'attention',
   'Approval required': 'attention', Blocked: 'blocked', Failed: 'blocked',
@@ -20,86 +21,8 @@ function readableTime(timestamp: string) {
   return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(timestamp))
 }
 
-function Frames({ frames, unavailable }: { frames: FrameChannel; unavailable: string }) {
-  const stage = useRef<HTMLDivElement>(null)
-  const canvas = useRef<HTMLCanvasElement>(null)
-  const overlay = useRef<SVGSVGElement>(null)
-  const box = useRef<SVGRectElement>(null)
-  useEffect(() => {
-    const surface = stage.current
-    const drawing = canvas.current
-    const svg = overlay.current
-    const target = box.current
-    const ctx = drawing?.getContext('2d')
-    if (!surface || !drawing || !svg || !target || !ctx) return
-    let queued: BrowserFrame | null = null
-    let scheduled = 0
-    let inFlight: HTMLImageElement | null = null
-    let disposed = false
-    let revision = 0
-    function enqueue() {
-      if (!disposed && !inFlight && !scheduled && queued) scheduled = requestAnimationFrame(paint)
-    }
-    function paint() {
-      scheduled = 0
-      if (!queued || disposed) return
-      const frame = queued
-      const generation = revision
-      queued = null
-      const image = new Image()
-      inFlight = image
-      image.onload = () => {
-        if (!disposed && generation === revision) {
-          if (drawing!.width !== frame.width || drawing!.height !== frame.height) {
-            drawing!.width = frame.width
-            drawing!.height = frame.height
-          }
-          ctx!.drawImage(image, 0, 0, frame.width, frame.height)
-          svg!.setAttribute('viewBox', '0 0 ' + frame.width + ' ' + frame.height)
-          if (frame.target) {
-            const { x, y, width, height } = frame.target
-            target!.setAttribute('x', String(x))
-            target!.setAttribute('y', String(y))
-            target!.setAttribute('width', String(width))
-            target!.setAttribute('height', String(height))
-          }
-          svg!.style.visibility = frame.target ? 'visible' : 'hidden'
-          surface!.dataset.frame = 'ready'
-        }
-        inFlight = null
-        enqueue()
-      }
-      image.onerror = () => { inFlight = null; enqueue() }
-      image.src = 'data:' + frame.mimeType + ';base64,' + frame.image
-    }
-    const unsubscribe = frames.subscribe(frame => {
-      queued = frame
-      if (!frame) {
-        revision++
-        delete surface.dataset.frame
-        svg.style.visibility = 'hidden'
-      } else enqueue()
-    })
-    return () => {
-      disposed = true
-      unsubscribe()
-      cancelAnimationFrame(scheduled)
-      if (inFlight) { inFlight.onload = null; inFlight.onerror = null }
-    }
-  }, [frames])
-
-  return <div className="live-frame" ref={stage}>
-    <p className="frame-placeholder">{unavailable || 'Waiting for a browser frame from the agent.'}</p>
-    <div className="frame-image" aria-hidden="true">
-      <canvas ref={canvas} />
-      <svg ref={overlay} preserveAspectRatio="none"><rect ref={box} rx="5" vectorEffect="non-scaling-stroke" /></svg>
-    </div>
-  </div>
-}
-
-function BrowserPanel({ session }: { session: LiveSession }) {
+function BrowserPanel({ session, still }: { session: LiveSession; still: boolean }) {
   const windowRef = useRef<HTMLElement>(null)
-  const [wide, setWide] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [feedback, setFeedback] = useState('')
   useEffect(() => {
@@ -111,31 +34,37 @@ function BrowserPanel({ session }: { session: LiveSession }) {
     try {
       if (document.fullscreenElement === windowRef.current) await document.exitFullscreen()
       else if (windowRef.current?.requestFullscreen) await windowRef.current.requestFullscreen()
-      else setFeedback('Fullscreen is unavailable in this browser. Use Expand viewport.')
-    } catch { setFeedback('Fullscreen could not open. Use Expand viewport.') }
+      else setFeedback('Fullscreen is unavailable in this browser.')
+    } catch { setFeedback('Fullscreen could not open.') }
   }
 
-  const current = currentAction(session.task?.actions ?? [])
-  return <section ref={windowRef} id="observe-panel" className={'live-window' + (wide ? ' wide' : '')} aria-label="Live Browser">
+  const page = session.page
+  return <section ref={windowRef} id="observe-panel" className="live-window" aria-label="Live Browser">
+    {page.tabs.length > 0 && <ul className="remote-tabs" aria-label="Remote browser tabs">
+      {page.tabs.map(tab => <li key={tab.id} aria-current={tab.id === page.activeTabId ? 'true' : undefined} title={tab.url || undefined}>
+        {tab.title || tab.url || 'Untitled tab'}{tab.id === page.activeTabId && <span className="sr-only"> · Active tab</span>}
+      </li>)}
+    </ul>}
     <div className="live-window-bar">
-      <div><p className="eyebrow"><Globe2 size={16} /> {domain(session.page.url) || 'Browser destination pending'}</p><h2>{session.page.title || 'Live Browser'}</h2></div>
-      <div className="inline-actions">
-        <button className="chip" type="button" aria-pressed={wide} onClick={() => setWide(!wide)}>{wide ? <Minimize size={16} /> : <Maximize size={16} />}{wide ? 'Reduce viewport' : 'Expand viewport'}</button>
-        <button className="chip" type="button" onClick={() => { void toggleFullscreen() }}>{fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
+      <div className="remote-location">
+        <h2>{page.title || 'Live Browser'}</h2>
+        <p><Globe2 size={15} aria-hidden="true" /> {page.url || 'No browser URL reported yet'}</p>
       </div>
+      <button className="chip" type="button" onClick={() => { void toggleFullscreen() }}>{fullscreen ? <Minimize size={16} /> : <Maximize size={16} />}{fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
     </div>
     <div className="live-window-facts">
-      <span className="status-pill">{connectionText[session.connection]}</span>
-      <span>{current ? current.label + ' · ' + current.state : 'No browser operation reported yet'}</span>
-      {(session.stale || session.connection !== 'connected') && !session.page.unavailable && (session.page.title || session.page.url) && <span>Showing the last received frame</span>}
-      {session.page.target && <span>Target element highlighted</span>}
+      <span className={'watch-connection ' + (session.connection === 'connected' ? 'online' : '')}>{session.connection === 'connected' ? 'Live' : connectionText[session.connection]}</span>
+      <span>{page.transport === 'screencast' ? 'Continuous stream' : 'Reduced-rate observation'}</span>
+      {!page.pointer && <span>Cursor tracking unavailable</span>}
+      {page.target && <span>Target element highlighted</span>}
+      {page.loading === true && <span>Loading page</span>}
+      {(session.stale || session.connection !== 'connected') && !page.unavailable && (page.title || page.url) && <span>Last received frame</span>}
     </div>
     {feedback && <p role="status" className="live-explanation">{feedback}</p>}
-    <Frames frames={session.frames} unavailable={session.page.unavailable} />
-    <div className="live-window-bar live-window-foot"><LiveControls session={session} /><p>Emergency Stop cannot undo completed actions.</p></div>
+    <BrowserViewport frames={session.frames} unavailable={page.unavailable} viewportId={page.viewportId} tabId={page.activeTabId || page.tabId} connected={session.connection === 'connected'} still={still} />
+    {fullscreen && <div className="live-window-bar live-window-foot"><LiveControls session={session} /></div>}
   </section>
 }
-
 const currentAction = (actions: LiveAction[]) => [...actions].reverse().find(action => action.state === 'In progress') ?? actions.at(-1)
 
 function LiveControls({ session }: { session: LiveSession }) {
@@ -311,12 +240,14 @@ function Result({ task, read }: { task: LiveTask; read: (text: string) => void }
 }
 
 export function LiveObserve({ session, still, read }: { session: LiveSession; still: boolean; read: (text: string) => void }) {
+  const [watching, setWatching] = useState(true)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [selected, setSelected] = useState<LiveAction | null>(null)
   const [reviewFocus, setReviewFocus] = useState(0)
   const task = session.task
   if (!task) return null
   const approval = task.approvals[0]
+  const action = currentAction(task.actions)
   function select(next: Panel) { setSelected(null); setPanel(previous => previous === next ? null : next) }
   const status = session.request?.kind === 'stop' && task.status !== 'stopping' && !terminalLive(task.status)
     ? session.connection !== 'connected' || session.request.retry ? 'Stop unconfirmed' : 'Stop requested'
@@ -324,29 +255,35 @@ export function LiveObserve({ session, still, read }: { session: LiveSession; st
   const reconnect = !terminalLive(task.status) && ['connection lost', 'protocol mismatch'].includes(session.connection)
   return <section className="execution live-observe" aria-labelledby="live-heading">
     <div className="execution-lead">
-      <div><p className="eyebrow">Live execution</p><h1 id="live-heading">{task.instruction}</h1></div><div className="inline-actions"><span className="status-pill">{status}</span><span className="status-pill">{connectionText[session.connection]}</span></div>
+      <div><p className="eyebrow">Live execution</p><h1 id="live-heading">{task.instruction}</h1></div>
+      <div className="inline-actions"><span className="status-pill">{status}</span><span className="status-pill">{connectionText[session.connection]}</span></div>
     </div>
     <div className="live-command-strip">
-      <LiveControls session={session} />{reconnect && <button className="chip" type="button" onClick={session.reconnect}>Reconnect</button>}<p>Emergency Stop cannot undo completed actions.</p>
+      <button className={watching ? 'chip' : 'solid'} type="button" aria-expanded={watching} aria-controls={watching ? 'observe-panel' : undefined} onClick={() => setWatching(!watching)}><Globe2 size={17} />{watching ? 'Minimise Observe' : 'Watch Agent'}</button>
+      <LiveControls session={session} />{reconnect && <button className="chip" type="button" onClick={session.reconnect}>Reconnect</button>}
+      <p>Emergency Stop cannot undo completed actions.</p>
     </div>
     {session.notice && <p className="live-explanation" role="status">{session.notice}</p>}
     {task.error && <p className="live-explanation" role="alert">{task.error}</p>}
-    {task.result && <Result task={task} read={read} />}
-    {approval && <div className="live-attention"><p>Approval required · {approval.description}</p><button className="chip" type="button" aria-expanded={panel === 'safety'} onClick={() => { setPanel('safety'); setReviewFocus(value => value + 1) }}>Review action</button></div>}
-    <LiveRoute actions={task.actions} approvals={task.approvals.map(item => item.actionId)} still={still} inspect={entry => { setSelected(entry); setPanel('activity') }} />
-    {task.omittedActions > 0 && <p className="live-explanation">The route shows the latest {task.actions.length} actions.</p>}
-    <div className="detail-tools" aria-label="Live Observe">
-      <button className="chip" type="button" aria-expanded={panel === 'browser'} aria-controls={panel === 'browser' ? 'observe-panel' : undefined} onClick={() => select('browser')}><Globe2 size={17} />{panel === 'browser' ? 'Minimise Observe' : 'Observe'}</button>
-      <button className="chip" type="button" aria-expanded={panel === 'activity'} aria-controls={panel === 'activity' ? 'observe-panel' : undefined} onClick={() => select('activity')}><Activity size={17} /> Activity Feed</button>
-      <button className="chip" type="button" aria-expanded={panel === 'safety'} aria-controls={panel === 'safety' ? 'observe-panel' : undefined} onClick={() => select('safety')}><Shield size={17} /> Safety Monitor</button>
+    <div className={'observe-workspace' + (watching ? '' : ' watch-hidden')}>
+      {watching && <BrowserPanel session={session} still={still} />}
+      <aside className="observe-sidebar" aria-label="Execution details">
+        <section className="current-operation">
+          <p className="eyebrow">Current action</p>
+          <h2>{approval ? 'Waiting for approval' : action?.label || 'Waiting for browser actions'}</h2>
+          <p>{approval?.description || action?.description || action?.state || status}</p>
+          {approval && <button className="chip" type="button" aria-expanded={true} onClick={() => { setPanel('safety'); setReviewFocus(value => value + 1) }}>Review action</button>}
+        </section>
+        <div className="detail-tools" aria-label="Live Observe details">
+          <button className="chip" type="button" aria-expanded={panel === 'activity'} onClick={() => select('activity')}><Activity size={17} /> Activity Feed</button>
+          <button className="chip" type="button" aria-expanded={panel === 'safety' || Boolean(approval)} disabled={Boolean(approval) && panel === 'safety'} onClick={() => select('safety')}><Shield size={17} /> Safety Monitor</button>
+        </div>
+        {(approval || panel === 'safety') && <Safety session={session} read={read} focus={reviewFocus} partial={task.omittedEntries > 0} />}
+        {panel === 'activity' && <Feed entries={task.entries} selected={selected} omitted={task.omittedEntries} />}
+        <LiveRoute actions={task.actions} approvals={task.approvals.map(item => item.actionId)} still={still} inspect={entry => { setSelected(entry); setPanel('activity') }} />
+        {task.omittedActions > 0 && <p className="live-explanation">The route shows the latest {task.actions.length} actions.</p>}
+      </aside>
     </div>
-    <motion.div key={panel ?? 'closed'}
-      initial={still || panel !== 'browser' ? false : { height: 0, opacity: 0, overflow: 'hidden' }}
-      animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
-      transition={{ duration: still ? 0 : .28 }}>
-      {panel === 'browser' && <BrowserPanel session={session} />}
-      {panel === 'activity' && <Feed entries={task.entries} selected={selected} omitted={task.omittedEntries} />}
-      {panel === 'safety' && <Safety session={session} read={read} focus={reviewFocus} partial={task.omittedEntries > 0} />}
-    </motion.div>
+    {task.result && <Result task={task} read={read} />}
   </section>
 }

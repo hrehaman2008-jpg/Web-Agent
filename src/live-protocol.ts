@@ -1,6 +1,6 @@
 const messageTypes = [
   'task.status', 'action.proposed', 'action.started', 'action.completed', 'action.failed',
-  'browser.frame', 'safety.alert', 'approval.required', 'approval.resolved', 'task.result', 'task.error',
+  'browser.frame', 'browser.pointer', 'browser.view', 'safety.alert', 'approval.required', 'approval.resolved', 'task.result', 'task.error',
 ] as const
 export type MessageType = typeof messageTypes[number]
 export interface AgentMessage {
@@ -182,7 +182,7 @@ export function newLiveTask(id: string, instruction: string, startUrl: string | 
 }
 
 export function reduceMessage(task: LiveTask, event: AgentMessage): LiveTask {
-  if (event.taskId !== task.id || event.sequence <= task.sequence || event.type === 'browser.frame') return task
+  if (event.taskId !== task.id || event.sequence <= task.sequence || event.type === 'browser.frame' || event.type === 'browser.pointer' || event.type === 'browser.view') return task
   const p = event.payload
   const next = { ...task, sequence: event.sequence }
   const entry: LiveEntry = {

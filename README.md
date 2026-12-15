@@ -40,9 +40,19 @@ Listen and Simplify offer three information levels. Guided Assistance uses actua
 
 ## Live Observe
 
-Select **Live · backend required** in the composer to start a real backend task. Demo remains the default and uses the local simulation. Live mode accepts a free-form instruction and optional starting URL. Use **Observe** for the browser stream, **Activity Feed** for backend events, and **Safety Monitor** for decisions and approvals. These panels open one at a time. The task state and Emergency Stop remain available while you switch panels. Pause, Resume, and Stop also work from Assist Voice.
+Select **Live** in the navigation mode switch to start a real backend task. The switch stays fixed while a task is active. Demo remains the default and uses the local simulation. Live mode accepts a free-form instruction and optional starting URL. Use **Watch Agent** to show or minimise the read-only browser without changing the task. The Activity Feed and Safety Monitor open beside the browser and keep an approval accessible during inspection. The task state and Emergency Stop remain available while you switch panels. Pause, Resume, and Stop also work from Assist Voice.
 
 The default backend origin is `http://127.0.0.1:8000`. To use another backend, set `VITE_BACKEND_URL` in `.env.local` (the earlier `VITE_AGENT_BASE_URL` is a fallback) and restart Vite. The backend must allow the frontend origin for HTTP requests and accept its WebSocket origin. For an HTTPS deployment, use a compatible secure backend endpoint.
+
+### Observation handoff for Freebuff
+
+The running backend advertises JPEG screenshots at 4 FPS while active and 1 FPS while idle. The observer labels this **Reduced-rate observation** and shows measured rendered FPS and frame age. A future low-latency Chromium screencast can use the existing version 1 `browser.frame` envelope and send optional `transport: "screencast"`, `capturedAt` (ISO timestamp or Unix milliseconds), `viewportId`, and `tabId`. Keep the fallback unchanged when those fields are absent. Prefer ~15–30 FPS and adapt capture size/quality upstream to load. The frontend drops superseded frames and scales its backing canvas to the displayed size without sending any new commands.
+
+These are optional additions proposed for coordination; current task and approval messages and commands remain the same.
+
+- **browser.pointer** sends actual source-pixel `x`, `y`, explicit `visible`, `phase` (move, down, up, click), the `viewportId` and `tabId` of the observed frame, and an optional `timestamp`. A frame can carry a `pointer` snapshot of the same shape, or null to clear the overlay. Send down and up independently where possible. Keep pointer and frame timestamps close and on the same server clock.
+- **browser.view** sends reported `url`, `title`, `loading`, `viewportId`, `activeTabId`, and optional `tabs` entries with `id`, `title`, and `url`. Emit view changes on real navigation and tab activation. Include matching IDs on frames and pointers, or omit tab telemetry entirely for older browsers. The viewer holds mismatched frames until the active surface is available.
+- Cursor tracking, tab chrome, loading, and click feedback only render when the backend supplies their corresponding state. The viewer does not derive them from target rectangles, predicted actions, or typed input.
 
 ### Backend handoff
 
@@ -63,7 +73,7 @@ The default backend origin is `http://127.0.0.1:8000`. To use another backend, s
 | Reconnect and approvals | The running task snapshot includes events and pending approval state. The schema requires approvalId for approve and reject. | Replay and approval decisions passed the mock fixture. Retest real reconnection and approvals after the booking planner reaches review. |
 | Results and controlled site | The task implementation now provides visited pages, observed evidence, explicit verification and partial outcomes. The frontend displays verification only when the backend supplies evidence and reports verification. | The running backend advertises the controlled Northbridge portal at http://127.0.0.1:8000/demo. Real AI quality and production endpoints remain outside this demo verification. |
 
-In the controlled portal integration, two booking attempts failed before review. The backend reported a planner `NameError` on the portal route and a missing form field or Continue button on the booking route. Coordinate these two planner failures with the backend owner before rerunning live approve, reject and verified completion. Actual failure results rendered from the backend. The frontend made no changes to the backend.
+The redesign was checked against the running Northbridge portal with the deterministic test planner. A read-only advising lookup completed with real Chromium frames and reported click, field-fill, and selection actions. A separate task reached real approval review alongside the browser and acknowledged Emergency Stop. The current backend did not provide cursor or tab telemetry, continuous scrolling, or character-by-character typing data. Those behaviors require the observation handoff above. Approval and rejection commands are covered by the fixture suite.
 
 Run `npm test` for isolated protocol fixtures. For the browser fixture harness, build first and run `npm run test:browser` with Playwright installed and Chrome available. Set `WEB_AGENT_PLAYWRIGHT` and `WEB_AGENT_AXE` to resolve the test packages from an external directory if needed. `WEB_AGENT_CHROME` can point to a Chrome executable. The harness intercepts HTTP and WebSocket messages and never starts a browser-agent backend.
 

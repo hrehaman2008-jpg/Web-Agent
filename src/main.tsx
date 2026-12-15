@@ -20,6 +20,8 @@ type DialogState = { key: 'settings' } | { key: 'inspect'; run: Run; eventId: st
 const navItems = [{ label: 'Home', view: 'home', Icon: House }, { label: 'Activity', view: 'activity', Icon: Activity }, { label: 'Help', view: 'help', Icon: Info }] as const
 const shortcutIcons = [Search, FileText, UserRoundCheck, ClipboardList]
 
+const interruptedMode = (value: string) => ['connection lost', 'reconnecting', 'protocol mismatch'].includes(value)
+
 function App() {
   const [prefs, setPrefs] = useState<Preferences>(() => ({ ...defaults, ...readStored('wayfarer.preferences', defaults) }))
   const [history, setHistory] = useState<Run[]>(() => readStored('wayfarer.history', []))
@@ -54,9 +56,11 @@ function App() {
   const route = view === 'run' ? shown : null
   const activeRun = Boolean(run && !terminal(run))
   const activeLive = Boolean(live.task && !terminalLive(live.task.status))
+  const modeLocked = activeLive || activeRun || live.starting || live.uncertain
+  const backendLabel = live.connection === 'connected' ? 'Live connected' : interruptedMode(live.connection) ? 'Live connection interrupted' : ({ unchecked: 'Backend unchecked', checking: 'Checking backend', reachable: 'Backend reachable', starting: 'Backend starting', unavailable: 'Backend unavailable' })[live.readiness.transport]
   const liveContext = Boolean(live.task && (activeLive || view === 'live' || view === 'access' && executionMode === 'live'))
   const liveTask = liveContext ? live.task : null
-  const interrupted = ['connection lost', 'reconnecting', 'protocol mismatch'].includes(live.connection)
+  const interrupted = interruptedMode(live.connection)
   const latest = liveTask ? (interrupted ? live.notice + ' ' : '') + liveTask.announcement : announcement(run)
   const backendBlocker = executionMode === 'live' ? readinessBlocker(live.readiness) : ''
   const inspected = dialog?.key === 'inspect'
@@ -136,7 +140,7 @@ function App() {
   function launch(value: string, guided = false) {
     if (activeLive) { navigate('live'); return }
     if (activeRun) { openRun(); return }
-    if (live.starting || executionMode === 'live' && !guided && (live.uncertain || backendBlocker)) return
+    if (live.starting || live.uncertain || executionMode === 'live' && !guided && backendBlocker) return
     const instruction = value.trim()
     if (!instruction) { setFormError('Enter an instruction to start a preview.'); taskRef.current?.focus(); return }
     let destination = ''
@@ -165,6 +169,7 @@ function App() {
     }
     setFormError('')
     approvalIntent.current = null
+    if (guided) setExecutionMode('demo')
     setRun(createRun(instruction, category, destination))
     setArchived(null)
     if (!guided) openRun()
@@ -300,6 +305,17 @@ function App() {
           </AnimatePresence>
         </motion.div>
         <div className="utility">
+          <fieldset className={'header-mode mode-' + executionMode} aria-describedby="execution-mode-status">
+            <legend className="sr-only">Execution mode</legend>
+            <div className="mode-track">
+              {(['demo', 'live'] as const).map(mode => <label key={mode} className="mode-option">
+                <input className="sr-only" type="radio" name="execution-mode" value={mode} checked={executionMode === mode}
+                  disabled={modeLocked && executionMode !== mode} onChange={() => { if (!modeLocked) setExecutionMode(mode) }} />
+                <span>{mode === 'demo' ? 'Demo' : <>Live{live.connection === 'connected' && <i className="mode-live-dot" aria-hidden="true" />}</>}</span>
+              </label>)}
+            </div>
+            <span id="execution-mode-status" className="mode-status" title={modeLocked ? 'Mode stays fixed while an active task is running.' : undefined}>{modeLocked ? (executionMode === 'live' ? backendLabel : 'Demo task active') : executionMode === 'live' ? backendLabel : 'Simulated execution'}</span>
+          </fieldset>
           <button className="access-control" type="button" aria-label="Assist accessibility workspace" aria-current={view === 'access' ? 'page' : undefined} title="Assist · Accessibility" onClick={() => openAccess()}><Waymark person /></button>
           <span aria-hidden="true" />
           <button className="icon-button settings-control" type="button" aria-label="Preferences" title="Preferences" onClick={() => openDialog({ key: 'settings' })}><Settings size={25} /></button>
@@ -329,7 +345,6 @@ function App() {
               </div>
             </div>
             <div className="composer-meta">
-              <div className="execution-mode"><label htmlFor="execution-mode">Execution</label><select id="execution-mode" value={executionMode} onChange={event => setExecutionMode(event.target.value === 'live' ? 'live' : 'demo')}><option value="demo">Demo · simulated</option><option value="live">Live · backend required</option></select></div>
               {executionMode === 'demo' && <button className="text-button" type="button" aria-expanded={targetOpen} aria-controls="target-field" onClick={() => setTargetOpen(!targetOpen)}><Link2 size={14} /> {target ? 'Target website' : 'Add a website'}</button>}
               {activeRun && <button className="text-button" type="button" onClick={() => openRun()}>Return to active task <ArrowUpRight size={14} /></button>}
             </div>
