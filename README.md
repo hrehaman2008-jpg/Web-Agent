@@ -38,6 +38,21 @@ During review, choose Approve or Reject on the screen. For voice, “Approve” 
 
 Listen and Simplify offer three information levels. Guided Assistance uses actual task checkpoints in the workshop and college registration simulations. The route also has a static text view. Preferences are saved locally.
 
+## Live Observe
+
+Select **Live · backend required** in the composer to start a real backend task. Demo remains the default and uses the local simulation. Live mode accepts a free-form instruction and optional starting URL. Use **Observe** for the browser stream, **Activity Feed** for backend events, and **Safety Monitor** for decisions and approvals. These panels open one at a time. The task state and Emergency Stop remain available while you switch panels. Pause, Resume, and Stop also work from Assist Voice.
+
+The default backend origin is `http://127.0.0.1:8000`. To use another backend, set `VITE_AGENT_BASE_URL` in `.env.local` and restart Vite. The backend must allow the frontend origin for HTTP requests and accept its WebSocket origin. For an HTTPS deployment, use a compatible secure backend endpoint.
+
+### Backend handoff
+
+- The frontend checks `GET /api/health`, posts `{ instruction, startUrl }` to `POST /api/tasks`, and connects to `/ws/tasks/{taskId}`. Use `null` when no starting URL is provided. Creation must return `{ taskId, status }`. The frontend also reads `GET /api/tasks/{taskId}` for status reconciliation.
+- Send version 1 JSON envelopes with the same task ID and strictly increasing task-scoped sequence numbers, including frames. Use ISO timestamps. Duplicate, out-of-order, mismatched, or invalid messages are ignored. To recover missed feed items, replay events with their original sequence when reconnecting. A status snapshot updates the task status but does not invent missing events.
+- Send browser frame bytes as base64 without a data-URL prefix. The renderer supports JPEG, PNG, and WebP. Width, height, and target coordinates use source pixels. The latest frame stays visible after a disconnect and is labelled as such. Browser content is displayed as a screenshot.
+- Send a unique approval ID with the destination, data summary, consequence, and reason or risk classification. Use an explicit value such as “None” if a field is inapplicable. Approval and rejection are sent once per ID in the current session. The backend resolves the decision and should enforce idempotency and task ownership. No approval is resent on reconnect.
+- Pause, resume, and stop requests are acknowledged by backend status events. A stop is shown as complete only after a `stopped` status event or snapshot. If the connection drops before confirmation, the user can request Stop again after reconnecting. Emergency Stop cannot undo completed actions.
+- Live event data stays in memory for the current browser session. The existing saved history continues to cover simulated tasks. The frontend does not perform browser actions or make safety decisions.
+
 ## Simulation and integration
 
 The fixtures in `src/engine.ts` simulate page exploration, searches, form preparation, alternate routes, evidence and verification. The browser panel displays sample content. A supplied website address labels the route without being opened. Unsupported instructions produce an explanation.

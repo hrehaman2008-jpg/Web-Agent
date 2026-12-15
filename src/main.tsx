@@ -8,9 +8,13 @@ import { commandFor, context, inputOptions, review } from './agent-assist'
 import { useSpeaker, useVoice } from './speech'
 import { defaults, Environment, Modal, readStored, Settings as PreferencesForm, Waymark, writeStored, type Preferences } from './chrome'
 import { Access, announcement, Execution, Help, History, terminal, tools, type Tool } from './workspaces'
+import { LiveObserve } from './live-observe'
+import { useLiveSession } from './live-session'
+import { statusLabel, terminalLive } from './live-protocol'
 import './style.css'
+import './live-observe.css'
 
-type View = 'home' | 'run' | 'activity' | 'help' | 'access'
+type View = 'home' | 'run' | 'live' | 'activity' | 'help' | 'access'
 type DialogState = { key: 'settings' } | { key: 'inspect'; run: Run; eventId: string }
 const navItems = [{ label: 'Home', view: 'home', Icon: House }, { label: 'Activity', view: 'activity', Icon: Activity }, { label: 'Help', view: 'help', Icon: Info }] as const
 const shortcutIcons = [Search, FileText, UserRoundCheck, ClipboardList]
@@ -19,6 +23,8 @@ function App() {
   const [prefs, setPrefs] = useState<Preferences>(() => ({ ...defaults, ...readStored('wayfarer.preferences', defaults) }))
   const [history, setHistory] = useState<Run[]>(() => readStored('wayfarer.history', []))
   const [view, setView] = useState<View>('home')
+  const [executionMode, setExecutionMode] = useState<'demo' | 'live'>('demo')
+  const live = useLiveSession()
   const [tool, setTool] = useState<Tool | null>(null)
   const [task, setTask] = useState(examples[2].instruction)
   const [target, setTarget] = useState('')
@@ -46,7 +52,10 @@ function App() {
   const shown = archived ?? run
   const route = view === 'run' ? shown : null
   const activeRun = Boolean(run && !terminal(run))
-  const latest = announcement(run)
+  const activeLive = Boolean(live.task && !terminalLive(live.task.status))
+  const liveContext = Boolean(live.task && (activeLive || view === 'live' || view === 'access' && executionMode === 'live'))
+  const liveTask = liveContext ? live.task : null
+  const latest = liveTask ? (live.connection === 'connection lost' ? 'Live connection lost. ' : '') + liveTask.announcement : announcement(run)
   const inspected = dialog?.key === 'inspect'
     ? (dialog.run.id === run?.id ? run : dialog.run)?.events.find(event => event.id === dialog.eventId) : undefined
   const spring = still ? { duration: 0 } : { type: 'spring' as const, duration: .52, bounce: .06 }
@@ -63,9 +72,12 @@ function App() {
   }, [run])
   const lastSpoken = useRef('')
   useEffect(() => {
-    if (!run || !prefs.spoken || lastSpoken.current === latest) return
+    if ((!run && !liveTask) || !prefs.spoken || lastSpoken.current === latest) return
+    const priority = liveTask
+      ? live.connection === 'connection lost' || liveTask.status === 'stopping' || terminalLive(liveTask.status) || /^(Approval required|Blocked|Task error|Attention required)\./.test(liveTask.announcement)
+      : Boolean(run && ['Approval required', 'Input required', 'Stopped', 'Verified'].includes(run.status))
     lastSpoken.current = latest
-    if (speaker.state === 'idle' || ['Approval required', 'Input required', 'Stopped', 'Verified'].includes(run.status)) play(latest)
+    if (speaker.state === 'idle' || priority) play(latest)
   }, [latest, prefs.spoken])
   useEffect(() => {
     if (!changeFocus.current) return
@@ -116,7 +128,9 @@ function App() {
     launch(task)
   }
   function launch(value: string, guided = false) {
+    if (activeLive) { navigate('live'); return }
     if (activeRun) { openRun(); return }
+    if (live.starting) return
     const instruction = value.trim()
     if (!instruction) { setFormError('Enter an instruction to start a preview.'); taskRef.current?.focus(); return }
     let destination = ''
@@ -131,6 +145,12 @@ function App() {
         requestAnimationFrame(() => document.getElementById('target')?.focus())
         return
       }
+    }
+    if (executionMode === 'live' && !guided) {
+      setFormError('')
+      setCommandNotice('')
+      void live.start(instruction, destination || null).then(started => { if (started) navigate('live') })
+      return
     }
     const category = classify(instruction)
     if (!category) {
@@ -157,11 +177,34 @@ function App() {
     if (key === 'home') { selectHome(); return }
     if (key === 'silent') { speaker.stop(); return }
     if (key === 'repeat') { respond(reading || latest); return }
+    if (liveTask) {
+      const action = [...liveTask.actions].reverse().find(item => item.state === 'In progress') ?? liveTask.actions.at(-1)
+      const approval = liveTask.approvals[0]
+      if (key === 'pause' || key === 'resume' || key === 'stop') {
+        const sent = live.send(key)
+        respond(sent ? 'Live ' + key + ' requested. Waiting for the backend.' : 'The command is unavailable. Check the live connection and task status.')
+        return
+      }
+      if (key === 'review' || key === 'approval' || key === 'confirm' || key === 'reject') {
+        respond(approval ? approval.description + '. Destination: ' + approval.destination + '. Information: ' + approval.dataSummary + '. ' + approval.consequence + '. ' + approval.reason + '. Open the Safety Monitor to make your decision.' : 'The backend has not reported an approval request.')
+        return
+      }
+      if (key === 'page') {
+        respond(live.page.title || live.page.url ? 'Live browser. ' + (live.page.title || 'Page title unavailable.') + ' ' + live.page.url + (live.page.target ? '. A target element is highlighted.' : '') : 'The backend has not sent a browser frame.')
+        return
+      }
+      if (key === 'location' || key === 'inspect' || key === 'next' || key === 'options' || key === 'errors') {
+        const overview = 'Live task ' + statusLabel[liveTask.status].toLowerCase() + '. ' + (action ? action.label + '. ' + action.description : 'Waiting for browser operations.')
+        respond(key === 'errors' && liveTask.error ? liveTask.error : key === 'next' ? 'Waiting for the backend to report the next action. ' + overview : overview)
+        return
+      }
+      if (activeLive) { respond('A live task is already active. Open Live execution to follow it.'); return }
+    }
     if (key === 'location' || key === 'next' || key === 'options' || key === 'page' || key === 'errors' || key === 'review') {
       const action = { location: 'Where am I?', next: 'What happens next?', options: 'Explain choices', page: 'Describe page', errors: 'Error recovery', review: 'Review before submitting' }[key]
       respond(context(run, action)); return
     }
-    if (!activeRun && (key === 'start' || classify(text))) { launch(key === 'start' ? task : text); return }
+    if (!activeRun && (key === 'start' || classify(text) || executionMode === 'live' && /^(find|search|open|go to|compare|register|read|navigate|summari[sz]e)\b/i.test(text))) { launch(key === 'start' ? task : text); return }
     if (!run || !activeRun) { respond('There is no active task. Try a sample instruction such as “Find a free AI workshop.”'); return }
     if (key === 'inspect') { inspect(run, run.events[run.index]); return }
     if (key === 'pause' && run.status === 'Running') { setRun({ ...run, status: 'Paused' }); respond('Task paused.'); return }
@@ -237,7 +280,7 @@ function App() {
         <motion.div className={'nav-shell' + (route ? ' expanded' : '')} layout={!still} transition={spring}>
           <nav className="primary-nav" aria-label="Primary">
             {navItems.map(({ label, view: page, Icon }) => {
-              const current = view === page || (page === 'home' && Boolean(route) && !archived) || (page === 'activity' && Boolean(route && archived))
+              const current = view === page || (page === 'home' && (Boolean(route) && !archived || view === 'live')) || (page === 'activity' && Boolean(route && archived))
               return <button key={page} type="button" className={current ? 'selected' : ''} aria-current={current ? 'page' : undefined}
                 onClick={page === 'home' ? selectHome : () => navigate(page)}><Icon size={19} /><span>{label}</span></button>
             })}
@@ -258,6 +301,8 @@ function App() {
       </header>
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{latest}</p>
       <main id="main" ref={mainRef} tabIndex={-1} className={view === 'home' ? 'home-main' : 'workspace'}>
+        {live.task && view !== 'live' && <div className="live-return"><button className="chip" type="button" onClick={() => navigate('live')}><Activity size={16} />{activeLive ? 'Return to live execution' : 'View last live execution'}</button></div>}
+        {view === 'live' && live.task && <LiveObserve key={live.task.id} session={live} still={still} read={play} />}
         {view === 'home' && <section className="hero" aria-labelledby="hero-heading">
           <h1 id="hero-heading">The web, by intention.</h1>
           <p className="eyebrow hero-kicker">Autonomous web task agent</p>
@@ -273,14 +318,17 @@ function App() {
               <div className="composer-controls">
                 {task && <button className="icon-button clear-task" type="button" aria-label="Clear instruction" title="Clear instruction" onClick={() => { setTask(''); setFormError(''); taskRef.current?.focus() }}><X size={18} /></button>}
                 <button className={'mic-button' + (voice.listening ? ' listening' : '')} type="button" aria-label={voice.listening ? 'Stop listening' : 'Dictate instruction'} aria-pressed={voice.listening} title="Voice input" onClick={() => voice.toggle(false)}><Mic size={26} /></button>
-                <button className="submit" type="submit" aria-label="Start task preview" title="Start preview"><ArrowRight size={31} strokeWidth={1.65} /></button>
+                <button className="submit" type="submit" disabled={live.starting} aria-label={executionMode === 'live' ? 'Start live task' : 'Start task preview'} title="Start task"><ArrowRight size={31} strokeWidth={1.65} /></button>
               </div>
             </div>
             <div className="composer-meta">
+              <div className="execution-mode"><label htmlFor="execution-mode">Execution</label><select id="execution-mode" value={executionMode} onChange={event => setExecutionMode(event.target.value === 'live' ? 'live' : 'demo')}><option value="demo">Demo · simulated</option><option value="live">Live · backend required</option></select></div>
               <button className="text-button" type="button" aria-expanded={targetOpen} aria-controls="target-field" onClick={() => setTargetOpen(!targetOpen)}><Link2 size={14} /> {target ? 'Target website' : 'Add a website'}</button>
               {activeRun && <button className="text-button" type="button" onClick={() => openRun()}>Return to active task <ArrowUpRight size={14} /></button>}
             </div>
-            <div id="target-field" hidden={!targetOpen}><label className="target-label" htmlFor="target">Target website <small>Optional · preview label</small></label><input id="target" type="url" autoComplete="url" value={target} placeholder="https://example.org" onChange={event => { setTarget(event.target.value); setFormError('') }} /></div>
+            <div id="target-field" hidden={!targetOpen}><label className="target-label" htmlFor="target">Target website <small>{executionMode === 'live' ? 'Optional · starting page' : 'Optional · preview label'}</small></label><input id="target" type="url" autoComplete="url" value={target} placeholder="https://example.org" onChange={event => { setTarget(event.target.value); setFormError('') }} /></div>
+            {executionMode === 'live' && live.starting && <p className="feedback" role="status">Connecting to the live backend…</p>}
+            {executionMode === 'live' && live.error && <p className="feedback error" role="alert">{live.error}</p>}
             {formError && <p id="task-error" className="feedback error" role="alert">{formError}</p>}
             {voice.notice && <p className="feedback" role="status">{voice.notice}</p>}
           </form>
@@ -299,7 +347,7 @@ function App() {
         {view === 'help' && <Help example={pickExample} />}
         {view === 'access' && <Access tool={tool} select={setTool} task={task} setTask={setTask} toComposer={pickExample} voice={voice}
           speaker={speaker} rate={prefs.rate} setRate={value => updatePref('rate', value)} reading={reading} latest={latest}
-          play={play} run={run} openRun={() => openRun()} settings={() => openDialog({ key: 'settings' })}
+          play={play} run={liveContext ? null : run} openRun={() => activeLive ? navigate('live') : openRun()} settings={() => openDialog({ key: 'settings' })}
           runCommand={value => voiceAction.current(value)} commandNotice={commandNotice} level={prefs.detail} setLevel={value => updatePref('detail', value)}
           voiceURI={prefs.voiceURI} setVoice={value => updatePref('voiceURI', value)} launch={value => launch(value, true)}
           proceed={input => changeRun(item => transition(item, input))} stop={reject => changeRun(item => stopRun(item, reject))} edit={editAnswer} />}

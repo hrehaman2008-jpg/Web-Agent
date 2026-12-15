@@ -1,0 +1,103 @@
+
+.execution-mode { display: inline-flex; align-items: center; gap: .45em; color: var(--sub); }
+.execution-mode select {
+  border: 1px solid var(--line); border-radius: 1rem; padding: .18em .65em;
+  color: var(--ink); background: var(--well); max-width: 100%;
+}
+.live-return { width: min(100%, 60rem); margin: 0 auto 1rem; }
+.home-main .live-return { text-align: center; }
+.view-live .workspace { width: min(100%, 79rem); padding-top: clamp(2rem, 6svh, 4.5rem); }
+.live-observe { width: min(100%, 67rem); }
+.live-observe .execution-lead { align-items: start; }
+.live-observe .execution-lead .inline-actions { justify-content: flex-end; }
+.live-command-strip, .live-attention {
+  display: flex; align-items: center; justify-content: space-between; gap: .75em; flex-wrap: wrap;
+  margin: 1.05rem 0; padding: .6em .8em;
+  border: 1px solid var(--glass-edge, var(--line)); border-radius: 1rem;
+  background: linear-gradient(145deg, #fffaf3ed, #f0eadce8);
+}
+.live-command-strip { position: sticky; top: .3rem; z-index: 1; }
+.live-command-strip p, .live-window-foot p { color: var(--sub); font-size: .83em; }
+.emergency-stop { border-color: #b47d73; color: #702a21; }
+.emergency-stop:hover:not(:disabled) { background: #f6dfd9; }
+.live-attention { border-color: #b59463; background: #faf0d9; }
+.live-explanation { margin: .75em 0; overflow-wrap: anywhere; }
+.live-window {
+  position: relative; min-width: 0; width: min(100%, 54rem); margin-inline: auto;
+  border: 1px solid var(--glass-edge, var(--line)); border-radius: 1.35rem; overflow: hidden;
+  background: linear-gradient(148deg, #fffefaed, #f4edddbf 64%, #dce2d3b0), #f5ede0;
+  box-shadow: var(--glass-bevel), var(--glass-depth);
+}
+.live-window.wide { width: 100%; }
+.live-window:fullscreen { width: 100%; height: 100%; border-radius: 0; background: #f5ede1; overflow: auto; }
+.live-window-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: .65rem 1rem;
+  flex-wrap: wrap; padding: .72rem clamp(.75rem, 2.2vw, 1.35rem);
+}
+.live-window-bar > div { min-width: 0; }
+.live-window-bar h2 { font-size: 1.32em; margin-top: .2em; overflow-wrap: anywhere; }
+.live-window-bar .eyebrow { display: flex; align-items: center; gap: .5em; overflow-wrap: anywhere; }
+.live-window-facts {
+  display: flex; flex-wrap: wrap; gap: .4rem .85rem; align-items: center;
+  padding: .35rem clamp(.75rem, 2.2vw, 1.35rem) .75rem; color: var(--sub); font-size: .86em;
+}
+.live-window-foot { border-top: 1px solid var(--line); }
+.live-frame {
+  display: grid; justify-items: center; align-items: center; min-height: 9.5rem; text-align: center;
+  background: #e3e3d8; padding: .25rem; color: #283b30;
+}
+.live-frame[data-frame="ready"] { min-height: 0; }
+.frame-placeholder { padding: .7rem; }
+.live-frame[data-frame="ready"] .frame-placeholder, .live-frame:not([data-frame="ready"]) .frame-image { display: none; }
+.frame-image { position: relative; max-width: 100%; }
+.frame-image canvas { display: block; max-width: 100%; height: auto; margin-inline: auto; }
+.live-window:fullscreen canvas { max-height: calc(100dvh - 12rem); }
+.frame-image svg { position: absolute; width: 100%; height: 100%; inset: 0; pointer-events: none; visibility: hidden; }
+.frame-image rect { fill: #ffe7a91f; stroke: #ffcc65; stroke-width: 3; filter: drop-shadow(0 0 1px #402800); }
+.live-panel { margin-top: .4rem; }
+.live-feed { list-style: none; padding: 0; margin: .65rem 0 0; }
+.live-feed li { border-top: 1px solid var(--line); }
+.live-feed summary {
+  display: grid; grid-template-columns: 8ch minmax(0, 1fr) auto; gap: .55rem;
+  align-items: start; cursor: pointer; padding: .72rem .15rem; list-style: none;
+}
+.live-feed summary::-webkit-details-marker { display: none; }
+.live-feed summary::after { content: ""; height: .35rem; width: .35rem; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); grid-column: 3; grid-row: 1; justify-self: end; align-self: center; }
+.live-feed summary .status-pill { margin-right: 1rem; justify-self: end; }
+.live-feed details[open] summary::after { transform: rotate(225deg); }
+.live-feed time { color: var(--sub); font-variant-numeric: tabular-nums; font-size: .85em; padding-top: .25em; }
+.live-event-details { padding: 0 .2rem .8rem; overflow-wrap: anywhere; }
+.live-event-details p { margin-top: .35em; }
+.live-event-details strong { margin-right: .35em; }
+.live-event-details blockquote { white-space: pre-wrap; }
+.live-address { overflow-wrap: anywhere; word-break: break-word; }
+.live-approval h3 { margin-top: .55rem; }
+.safety-attention { background: #f4e2bb; color: #543715; }
+.safety-allowed { background: #e4ecd9; color: #243b27; }
+.safety-blocked { background: #f8e0db; color: #702a21; }
+.safety-info { background: #eeeae1; color: #313931; }
+.live-route > summary { cursor: pointer; font-size: .94em; font-weight: 650; padding: .5em .2em; }
+.live-route-scroll { overflow-x: auto; padding-block: .15rem .35rem; }
+.live-route-map { position: relative; inline-size: max(100%, calc(var(--columns) * 7.3rem)); }
+.live-route-list {
+  position: relative; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--lanes), minmax(102px, auto));
+  padding: 0; margin: 0; list-style: none;
+}
+.live-route-list .route-node { padding-top: .5rem; line-height: 1.2; }
+.live-route-list .node-state { text-align: center; }
+.view-live:not(.still) .live-route-list .active .node-disc { animation: route-light 1.15s var(--ease-out) 1; }
+.live-edges { width: 100%; height: calc(var(--lanes) * 102px); }
+.app:is(.opaque, .contrast) :is(.live-window, .live-command-strip, .live-attention) { background: #fff9ee; border-color: #87765f; }
+.app.contrast .live-frame { background: #dddacf; }
+@media (max-width: 650px) {
+  .live-observe .execution-lead .inline-actions { justify-content: flex-start; }
+  .live-command-strip { position: static; }
+  .live-route-map { inline-size: 100%; }
+  .live-edges { display: none; }
+  .live-route-list { display: flex; flex-direction: column; align-items: stretch; }
+  .live-route-list .route-node { padding-top: .3rem; }
+  .live-route-list .node-state { text-align: left; }
+  .live-feed summary { grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .55rem; }
+  .live-feed summary strong { grid-column: 1; grid-row: 2; }
+  .live-feed summary .status-pill, .live-feed summary::after { grid-column: 2; grid-row: 2; }
+}

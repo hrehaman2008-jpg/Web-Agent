@@ -12,6 +12,14 @@ const icons: Record<string, LucideIcon> = {
   package: Package, fileSearch: FileSearch, summary: List, input: ClipboardList, send: Send, branch: GitBranch,
 }
 
+export function OperationIcon(operation: string): LucideIcon {
+  if (operation === 'navigate' || operation === 'open') return Compass
+  if (operation === 'submit') return Send
+  if (operation === 'inspect') return FileSearch
+  if (operation === 'fill') return ClipboardList
+  return icons[operation] ?? Waypoints
+}
+
 const stateClass: Record<AgentEvent['status'], string> = {
   Pending: 'pending', 'In progress': 'active', Completed: 'done', 'Approval required': 'gate',
   'Input required': 'gate', Failed: 'failed', Verified: 'verified', Stopped: 'stopped',
@@ -50,7 +58,7 @@ export function Route({ run, inspect, still }: { run: Run; inspect: (event: Agen
       <ol className="route-steps" aria-label="Execution steps" style={{ gridTemplateColumns: 'repeat(' + events.length + ', minmax(0, 1fr))' }}>
         {events.map((event, i) => {
           if (event.branch && !hasBranch) return null
-          const Icon = icons[event.operation] ?? Waypoints
+          const Icon = OperationIcon(event.operation)
           const Marker = event.status === 'Completed' ? Check : event.status === 'Failed' ? CircleAlert : event.status === 'Stopped' ? Square : null
           return (
             <li key={event.id} className={stateClass[event.status] + (event.branch ? ' branch-node' : '')} style={{ gridColumn: i + 1 }}>
